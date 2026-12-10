@@ -672,13 +672,28 @@ with usage.tool_run(__file__) as run:
                            summary=u"Failed", context=doc.Title)
             script.exit()
 
+        # One undo step for the whole conversion: the load and the swap are
+        # two transactions inside this group.
+        group = DB.TransactionGroup(doc, "In-Place to Loadable")
+        group.Start()
+
+        # LoadFamily needs an open transaction. Without one it returns False
+        # and raises nothing, so the .rfa was written and never came back into
+        # the model (checked in Revit 2026: False outside a transaction, True
+        # inside one).
+        t_load = DB.Transaction(doc, "Load family")
+        t_load.Start()
         try:
             loaded = bool(doc.LoadFamily(rfa_path))
+            t_load.Commit()
         except Exception:
             loaded = False
+            if t_load.GetStatus() == DB.TransactionStatus.Started:
+                t_load.RollBack()
 
         new_family = _find_family(new_name)
         if not loaded or new_family is None:
+            group.RollBack()
             run.error()
             ui.alert(u"The family was written to\n{}\n\nbut Revit did not load it back "
                      u"into the model. Load it by hand and place it yourself."
@@ -688,7 +703,11 @@ with usage.tool_run(__file__) as run:
         try:
             counts, warnings = _replace(family, instances, source_box, new_family,
                                         delete_source)
+            group.Assimilate()
         except Exception:
+            # The family stays loaded, as the report says; only the swap
+            # rolled back.
+            group.Assimilate()
             run.error()
             ui.show_report(traceback.format_exc(), title=TOOL,
                            subtitle=u"The .rfa was saved and loaded, but the swap "
