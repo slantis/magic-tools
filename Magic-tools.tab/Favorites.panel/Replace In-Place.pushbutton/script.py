@@ -2,7 +2,7 @@
 __title__ = "Replace\nIn-Place"
 __author__ = 'slantis'
 # One line, one literal: the pyRevit 6.x loader shows only the first string of the __doc__ line.
-__doc__ = "Replaces Model In-Place families with loadable ones, either a NEW family rebuilt from the in-place geometry (an .rfa, free-form solids: the shape comes across, parameters, per-face materials, voids and hosting do not) or a family ALREADY LOADED, placed at the bounding-box center of each original. In-place copies of one shape ('Casework 1', 'Casework 2'...) are found by comparing their geometry and shown as ONE row; each shape gets one family and, for a loaded family, one rotation angle that the turned copies follow on their own. Select in-place elements first, or run with nothing selected to tick shapes in a list (search, category filter, Show in model, Paste IDs). The originals are deleted only if you confirm. The model is modified but NOT saved."
+__doc__ = "Replaces Model In-Place families with loadable ones, either a NEW family rebuilt from the in-place geometry (an .rfa, free-form solids: the shape comes across, parameters, per-face materials, voids and hosting do not) or a family ALREADY LOADED, placed at the bounding-box center of each original. In-place copies of one shape ('Casework 1', 'Casework 2'...) are found by comparing their geometry and shown as ONE row; each shape gets one family and, for a loaded family, one rotation angle that the turned copies follow on their own. Select in-place elements first, or run with nothing selected to tick them in a tree of category > shape > copy (search, tri-state ticks, Show in model, Paste IDs); unticked copies stay out of that shape's run. The originals are deleted only if you confirm. The model is modified but NOT saved."
 
 import os
 import re
@@ -17,8 +17,10 @@ import working
 import clr
 clr.AddReference("System.Windows.Forms")
 from System.Collections.ObjectModel import ObservableCollection
-from System.Windows import Visibility, RoutedEventHandler
-from System.Windows.Controls import CheckBox, DataGridEditingUnit
+from System.ComponentModel import INotifyPropertyChanged, PropertyChangedEventArgs
+from System.Windows import FontWeights, RoutedEventHandler, Thickness, Visibility
+from System.Windows.Controls import CheckBox, DataGridEditingUnit, DataGridRow
+from System.Windows.Media import VisualTreeHelper
 from System.Windows.Forms import (FolderBrowserDialog, OpenFileDialog,
                                   DialogResult)
 
@@ -49,13 +51,14 @@ MAX_PARTS = 6
 
 
 def _row_text(unit):
-    """One row of the list. A single shape: 'Casework 1 - Casework'. A group
-    of copies: 'Casework . 5 copies (8, 10, 12, 14, 16) - Casework', the part in
-    brackets being what differs between the names, trimmed when long."""
-    rep = unit.rep
+    """What a shape is called in the grids and the report: 'Casework 1 -
+    Casework' for one family, 'Casework . 5 copies (8, 10, 12, 14, 16) -
+    Casework' for several, the part in brackets being what differs between the
+    names, trimmed when long."""
     entries = unit.entries
+    lead = unit.lead
     if len(entries) == 1:
-        text = u"{} - {}".format(rep.name, rep.category_name)
+        text = u"{} - {}".format(lead.name, lead.category_name)
     else:
         names = sorted([e.name for e in entries], key=_natural)
         stems = set(inplace.stem(n) for n in names)
@@ -66,15 +69,13 @@ def _row_text(unit):
                 tail = n[len(head):].strip(u" _-")
                 parts.append(tail or n)
         else:
-            head = rep.name
+            head = lead.name
             parts = names
         shown = u", ".join(parts[:MAX_PARTS])
         if len(parts) > MAX_PARTS:
             shown += u", ... +{}".format(len(parts) - MAX_PARTS)
         text = u"{} {} {} copies ({}) - {}".format(
-            head, DOT, len(entries), shown, rep.category_name)
-    if unit.instance_count() > len(entries):
-        text += u"  [{} instances]".format(unit.instance_count())
+            head, DOT, len(entries), shown, lead.category_name)
     if unit.skip:
         text += u"  [{}]".format(unit.skip)
     return text
@@ -110,10 +111,18 @@ def _read_and_group(entries):
     return units
 
 
-# -- The picking list ---------------------------------------------------------
+# -- The picking tree ----------------------------------------------------------
 #
 # slantisui's pick_list cannot leave the list for a moment and come back with
-# the same ticks, so the list is built here with ui.parse. One row per shape.
+# the same ticks, so the picker is built here with ui.parse. It is a tree,
+# category > shape > copy, drawn as a flat DataGrid the way lib/vtm.py draws its
+# view template tree: one row per visible node, a chevron and a tri-state tick
+# on each, nodes that tell the grid when they change (INotifyPropertyChanged)
+# so a tick repaints its parents without rebinding and losing the scroll.
+
+CHEV_OPEN = u"\u25be"
+CHEV_SHUT = u"\u25b8"
+STEP = 22                      # indent per level, in pixels
 
 _PICK_BODY = u'''
   <Grid>
@@ -121,17 +130,8 @@ _PICK_BODY = u'''
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
-    <Grid Grid.Row="0" Margin="0,0,0,12">
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="230"/>
-        <ColumnDefinition Width="*"/>
-      </Grid.ColumnDefinitions>
-      <ComboBox x:Name="cboCategory" Grid.Column="0" Height="34"
-                VerticalContentAlignment="Center" Margin="0,0,8,0"
-                ToolTip="Show one category only"/>
-      <TextBox x:Name="txtFilter" Grid.Column="1" Height="34"
-               ToolTip="Type to filter the list. Matches the name of every copy in a group."/>
-    </Grid>
+    <TextBox x:Name="txtFilter" Grid.Row="0" Height="34" Margin="0,0,0,12"
+             ToolTip="Type to filter by category, shape or copy name. The branches with a match open."/>
     <Border Grid.Row="1" CornerRadius="8" Background="__CARD_BG__"
             BorderBrush="__CARD_BD__" BorderThickness="1" ClipToBounds="True">
       <DataGrid x:Name="grid" AutoGenerateColumns="False"
@@ -140,28 +140,32 @@ _PICK_BODY = u'''
                 CanUserSortColumns="False"
                 CanUserResizeRows="False" CanUserResizeColumns="False">
         <DataGrid.Columns>
-          <DataGridTemplateColumn Width="44">
+          <DataGridTemplateColumn Width="*">
             <DataGridTemplateColumn.CellTemplate>
               <DataTemplate>
-                <CheckBox Style="{StaticResource BrandCheck}"
-                          IsChecked="{Binding Checked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                          HorizontalAlignment="Center"/>
+                <DockPanel Margin="{Binding Pad}" LastChildFill="True">
+                  <Border Tag="chev" DockPanel.Dock="Left" Width="22"
+                          Background="Transparent" Cursor="Hand">
+                    <TextBlock Text="{Binding Chevron}" FontSize="11"
+                               Foreground="__DIM__" HorizontalAlignment="Center"
+                               VerticalAlignment="Center"/>
+                  </Border>
+                  <CheckBox DockPanel.Dock="Left" Style="{StaticResource BrandCheck}"
+                            IsThreeState="False" IsEnabled="{Binding Pickable}"
+                            IsChecked="{Binding Checked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                            VerticalAlignment="Center" Margin="2,0,10,0"/>
+                  <TextBlock Text="{Binding Name}" FontWeight="{Binding NameWeight}"
+                             VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                </DockPanel>
               </DataTemplate>
             </DataGridTemplateColumn.CellTemplate>
           </DataGridTemplateColumn>
-          <DataGridTextColumn Width="*" Binding="{Binding Name}" IsReadOnly="True">
-            <DataGridTextColumn.ElementStyle>
-              <Style TargetType="TextBlock">
-                <Setter Property="VerticalAlignment" Value="Center"/>
-                <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-              </Style>
-            </DataGridTextColumn.ElementStyle>
-          </DataGridTextColumn>
         </DataGrid.Columns>
       </DataGrid>
     </Border>
   </Grid>
-'''.replace("__CARD_BG__", ui.CARD_BG).replace("__CARD_BD__", ui.CARD_BD)
+'''.replace("__CARD_BG__", ui.CARD_BG).replace("__CARD_BD__", ui.CARD_BD) \
+   .replace("__DIM__", ui.TEXT_DIM)
 
 _PICK_FOOTER = u'''
   <Grid>
@@ -170,7 +174,7 @@ _PICK_FOOTER = u'''
                HorizontalAlignment="Left"/>
     <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
       <Button x:Name="btnShow"   Content="Show in model" Style="{StaticResource BtnGhost}" Margin="0,0,8,0"
-              ToolTip="Closes this list, shows one copy of the selected row (or of the first ticked one) in a 3D view called Replace In-Place, isolated, then brings the list back as it was. Press again for the next copy."/>
+              ToolTip="Closes this list and shows the highlighted copy in a 3D view called Replace In-Place, isolated. On a shape with copies, shows them one at a time: press again for the next. Then the list comes back as it was."/>
       <Button x:Name="btnAll"    Content="Select all" Style="{StaticResource BtnGhost}" Margin="0,0,8,0"/>
       <Button x:Name="btnIds"    Content="Paste IDs"  Style="{StaticResource BtnGhost}" Margin="0,0,8,0"
               ToolTip="Replace in-place instances you name by element id instead."/>
@@ -181,27 +185,221 @@ _PICK_FOOTER = u'''
 '''.replace("__MUTED__", ui.TEXT_MUTED)
 
 
-class _Row(object):
-    """One row: `Name` is the text shown, `Checked` is bound TwoWay to the
-    tick so it lives on the row, `Haystack` is what the search reads."""
+class _Obs(INotifyPropertyChanged):
+    """A row that tells the grid when one of its properties changed."""
 
-    def __init__(self, unit):
-        self.unit = unit
-        self.Name = _row_text(unit)
-        self.Haystack = (self.Name + u" " +
-                         u" ".join(e.name for e in unit.entries)).lower()
-        self.Checked = False
+    def __init__(self):
+        self._pc = []
+
+    def add_PropertyChanged(self, value):
+        self._pc.append(value)
+
+    def remove_PropertyChanged(self, value):
+        if value in self._pc:
+            self._pc.remove(value)
+
+    def _raise(self, name):
+        args = PropertyChangedEventArgs(name)
+        for h in list(self._pc):
+            h(self, args)
+
+
+class _Node(_Obs):
+    """One row of the tree. kind: 'cat', 'shape' or 'copy'. A shape with a
+    single family is a leaf itself (it carries `entry`); a shape with copies
+    has one 'copy' leaf per family. The tick lives in `ticked`, the set of
+    entry keys shared by the whole tree, so it survives a rebuild."""
+
+    def __init__(self, kind, key, level, ticked):
+        _Obs.__init__(self)
+        self.kind = kind
+        self.key = key
+        self.level = level
+        self.ticked = ticked
+        self.parent = None
+        self.children = []
+        self.unit = None
+        self.entry = None
+        self.expanded = False
+        self.Name = u''
+        self.Pickable = True
+        self.Pad = Thickness(level * STEP, 0, 0, 0)
+        self.NameWeight = FontWeights.SemiBold if kind == 'cat' else FontWeights.Normal
+
+    @property
+    def Chevron(self):
+        if not self.children:
+            return u""
+        return CHEV_OPEN if self.expanded else CHEV_SHUT
+
+    def is_leaf(self):
+        return self.entry is not None
+
+    def leaves(self):
+        if self.is_leaf():
+            return [self]
+        out = []
+        for c in self.children:
+            out.extend(c.leaves())
+        return out
+
+    def pickable_leaves(self):
+        return [l for l in self.leaves() if l.Pickable]
+
+    def descendants(self):
+        out = []
+        for c in self.children:
+            out.append(c)
+            out.extend(c.descendants())
+        return out
+
+    @property
+    def Checked(self):
+        if self.is_leaf():
+            return self.entry.key in self.ticked
+        pick = self.pickable_leaves()
+        if not pick:
+            return False
+        on = sum(1 for l in pick if l.entry.key in self.ticked)
+        if on == len(pick):
+            return True
+        return None if on else False
+
+    @Checked.setter
+    def Checked(self, value):
+        self.set_checked(bool(value))
+
+    def set_checked(self, value):
+        for leaf in self.pickable_leaves():
+            if value:
+                self.ticked.add(leaf.entry.key)
+            else:
+                self.ticked.discard(leaf.entry.key)
+        self.touch()
+
+    def touch(self):
+        """Tell the grid this node, everything under it and its parents may
+        have changed their tick."""
+        self._raise("Checked")
+        for d in self.descendants():
+            d._raise("Checked")
+        node = self.parent
+        while node is not None:
+            node._raise("Checked")
+            node = node.parent
+
+
+def _shape_head(unit, entries):
+    """The name a shape with copies goes by: the stem the names share
+    ('Railings'), else the first name."""
+    stems = set(inplace.stem(e.name) for e in entries)
+    return stems.pop() if len(stems) == 1 else entries[0].name
+
+
+def _leaf_text(entry):
+    text = entry.name
+    if len(entry.instances) > 1:
+        text += u"  [{} instances]".format(len(entry.instances))
+    if entry.skip:
+        text += u"  [{}]".format(entry.skip)
+    return text
+
+
+def _build_tree(units, ticked, query, expanded):
+    """The category nodes for these units under the search text. Matching a
+    category or a shape keeps all of it; matching only a copy keeps that copy
+    (and opens its shape). Nothing matches -> no nodes."""
+    q = (query or u'').strip().lower()
+    cats = {}
+    order = []
+    for unit in units:
+        entries = [p[0] for p in unit.placements]
+        cname = unit.rep.category_name
+        multi = len(entries) > 1
+        head = _shape_head(unit, entries) if multi else entries[0].name
+        label = u"{} {}".format(head, cname).lower()
+        hit_all = (not q) or q in cname.lower() or q in label
+        if hit_all:
+            shown = entries
+        else:
+            shown = [e for e in entries if q in e.name.lower()]
+            if not shown:
+                continue
+        if cname not in cats:
+            cats[cname] = _Node('cat', u"c:" + cname, 0, ticked)
+            cats[cname].shapes = 0
+            cats[cname].families = 0
+            order.append(cname)
+        cat = cats[cname]
+        shape = _Node('shape', u"s:{}".format(unit.rep.key), 1, ticked)
+        shape.unit = unit
+        shape.parent = cat
+        cat.children.append(shape)
+        cat.shapes += 1
+        cat.families += len(shown)
+        if not multi:
+            shape.entry = entries[0]
+            shape.Pickable = not unit.skip
+            shape.Name = _leaf_text(entries[0])
+            continue
+        if len(shown) == len(entries):
+            shape.Name = u"{} {} {} copies".format(head, DOT, len(entries))
+        else:
+            shape.Name = u"{} {} {} of {} copies".format(head, DOT, len(shown),
+                                                       len(entries))
+        shape.expanded = (shape.key in expanded) or (bool(q) and not hit_all)
+        for e in shown:
+            leaf = _Node('copy', u"e:{}".format(e.key), 2, ticked)
+            leaf.unit = unit
+            leaf.entry = e
+            leaf.parent = shape
+            leaf.Name = _leaf_text(e)
+            shape.children.append(leaf)
+    roots = []
+    for cname in order:
+        cat = cats[cname]
+        cat.Name = u"{}  ({} shape{} {} {} famil{})".format(
+            cname, cat.shapes, u"" if cat.shapes == 1 else u"s", DOT,
+            cat.families, u"y" if cat.families == 1 else u"ies")
+        cat.expanded = (cat.key in expanded) or bool(q)
+        roots.append(cat)
+    return roots
+
+
+def _flatten(nodes):
+    """The rows to show: each node, then its children when it is open."""
+    out = []
+    for n in nodes:
+        out.append(n)
+        if n.expanded:
+            out.extend(_flatten(n.children))
+    return out
+
+
+def _chevron_hit(src):
+    """The node whose chevron a click landed on, or None."""
+    node = src
+    while node is not None:
+        if getattr(node, "Tag", None) == u"chev":
+            return getattr(node, "DataContext", None)
+        if isinstance(node, DataGridRow):
+            return None
+        try:
+            node = VisualTreeHelper.GetParent(node)
+        except Exception:
+            return None
+    return None
 
 
 def _pick_units(units, memory, subtitle):
-    """Show the list once. `memory` keeps the ticks, the search text and the
-    category between openings. Returns ('go', ticked units), ('show', the unit
-    to show), ('ids', None) or None when cancelled."""
+    """Show the tree once. `memory` keeps the ticks (entry keys), the search
+    text, the open nodes and the highlighted node between openings. Returns
+    ('go', units to run), ('show', unit, entry or None), ('ids', None) or None
+    when cancelled."""
     win = ui.parse(TOOL, subtitle, _PICK_BODY, _PICK_FOOTER, width=780,
                    height=580, context=doc.Title)
     grid = win.FindName("grid")
     txt_filter = win.FindName("txtFilter")
-    cbo_category = win.FindName("cboCategory")
     lbl_count = win.FindName("lblCount")
     btn_show = win.FindName("btnShow")
     btn_all = win.FindName("btnAll")
@@ -209,77 +407,112 @@ def _pick_units(units, memory, subtitle):
     btn_ok = win.FindName("btnOK")
     btn_cancel = win.FindName("btnCancel")
 
-    rows = [_Row(u) for u in units]
-    for row in rows:
-        row.Checked = row.unit.rep.key in memory['ticked']
-    state = {'result': None, 'visible': rows}
+    ticked = memory['ticked']
+    state = {'result': None, 'roots': [], 'col': None}
     txt_filter.Text = memory.get('search', u'')
+    total_shapes = len(units)
+    total_fams = sum(len(u.placements) for u in units)
 
-    # The categories present, with their counts (in shapes), first one "all".
-    counts = {}
-    for u in units:
-        counts[u.rep.category_name] = counts.get(u.rep.category_name, 0) + 1
-    names = sorted(counts, key=lambda n: n.lower())
-    categories = [None] + names
-    cbo_category.Items.Add(u"All categories ({})".format(len(units)))
-    for n in names:
-        cbo_category.Items.Add(u"{} ({})".format(n, counts[n]))
-    cbo_category.SelectedIndex = (categories.index(memory.get('category'))
-                                  if memory.get('category') in categories else 0)
-
-    def _save_memory():
-        memory['ticked'] = set(r.unit.rep.key for r in rows if r.Checked)
-        memory['search'] = txt_filter.Text or u''
-        memory['category'] = categories[max(cbo_category.SelectedIndex, 0)]
+    def _visible_leaves():
+        out = []
+        for r in state['roots']:
+            out.extend(r.pickable_leaves())
+        return out
 
     def _update_count():
-        ticked = sum(1 for r in rows if r.Checked)
-        vis = state['visible']
-        fams = sum(len(r.unit.entries) for r in vis)
-        if len(vis) == len(rows):
-            body = u"{} shapes ({} families)".format(len(vis), fams)
+        vis_shapes = sum(r.shapes for r in state['roots'])
+        vis_fams = sum(r.families for r in state['roots'])
+        if vis_shapes == total_shapes and vis_fams == total_fams:
+            body = u"{} shapes ({} families)".format(total_shapes, total_fams)
         else:
-            body = u"{} of {} shapes ({} families)".format(len(vis), len(rows), fams)
-        lbl_count.Text = u"{} ticked   |   {}".format(ticked, body)
-        pickable = [r for r in vis if not r.unit.skip]
-        btn_all.Content = u"Clear all" if (pickable and all(
-            r.Checked for r in pickable)) else u"Select all"
-        btn_ok.IsEnabled = ticked > 0
+            body = u"{} of {} shapes ({} families)".format(
+                vis_shapes, total_shapes, vis_fams)
+        lbl_count.Text = u"{} ticked   |   {}".format(len(ticked), body)
+        leaves = _visible_leaves()
+        btn_all.Content = u"Clear all" if (leaves and all(
+            l.entry.key in ticked for l in leaves)) else u"Select all"
+        btn_ok.IsEnabled = len(ticked) > 0
 
-    def _refresh():
-        q = (txt_filter.Text or u'').strip().lower()
-        cat = categories[max(cbo_category.SelectedIndex, 0)]
-        state['visible'] = [r for r in rows
-                            if (cat is None or r.unit.rep.category_name == cat)
-                            and (not q or q in r.Haystack)]
+    def _selected_key():
+        item = grid.SelectedItem
+        return item.key if item is not None else None
+
+    def _rebuild():
+        """New nodes for the current search, rebound; the highlighted node is
+        kept when it is still there."""
+        keep = _selected_key() or memory.get('selected')
+        state['roots'] = _build_tree(units, ticked, txt_filter.Text,
+                                     memory['expanded'])
         col = ObservableCollection[object]()
-        for r in state['visible']:
-            col.Add(r)
+        pick = None
+        for n in _flatten(state['roots']):
+            col.Add(n)
+            if n.key == keep:
+                pick = n
+        state['col'] = col
         grid.ItemsSource = col
+        if pick is not None:
+            grid.SelectedItem = pick
+            grid.ScrollIntoView(pick)
         _update_count()
 
+    def _toggle(node):
+        col = state['col']
+        idx = col.IndexOf(node)
+        if idx < 0 or not node.children:
+            return
+        node.expanded = not node.expanded
+        if node.expanded:
+            memory['expanded'].add(node.key)
+            for i, n in enumerate(_flatten(node.children)):
+                col.Insert(idx + 1 + i, n)
+        else:
+            memory['expanded'].discard(node.key)
+            while idx + 1 < col.Count and col[idx + 1].level > node.level:
+                col.RemoveAt(idx + 1)
+        node._raise("Chevron")
+
+    def on_mouse_down(_s, e):
+        node = _chevron_hit(e.OriginalSource)
+        if node is not None:
+            e.Handled = True
+            _toggle(node)
+
     def on_all(_s, _e):
-        # Over what is on screen, and never the rows that cannot be converted.
-        pickable = [r for r in state['visible'] if not r.unit.skip]
-        turn_on = not (pickable and all(r.Checked for r in pickable))
-        for r in pickable:
-            r.Checked = turn_on
-        _refresh()   # rebinds the rows so the ticks redraw
+        # Over what is on screen after the search, and never the rows that
+        # cannot be converted.
+        leaves = _visible_leaves()
+        turn_on = not (leaves and all(l.entry.key in ticked for l in leaves))
+        for l in leaves:
+            if turn_on:
+                ticked.add(l.entry.key)
+            else:
+                ticked.discard(l.entry.key)
+        for r in state['roots']:
+            r.touch()
+        _update_count()
 
     def on_check(_s, _e):
         # CheckBox.ClickEvent and not Checked/Unchecked: those also fire while
         # WPF draws virtualized rows, which would miscount on scroll.
         _update_count()
 
+    def _save_memory():
+        memory['search'] = txt_filter.Text or u''
+        memory['selected'] = _selected_key()
+
     def on_show(_s, _e):
-        row = grid.SelectedItem
-        if row is None:
-            ticked = [r for r in rows if r.Checked]
-            row = ticked[0] if ticked else None
-        if row is None:
+        node = grid.SelectedItem
+        if node is None or node.kind == 'cat':
+            lbl_count.Text = u"Pick a shape or a copy to show it."
             return
         _save_memory()
-        state['result'] = ('show', row.unit)
+        if node.kind == 'copy':
+            state['result'] = ('show', node.unit, node.entry)
+        elif node.is_leaf():
+            state['result'] = ('show', node.unit, node.entry)
+        else:
+            state['result'] = ('show', node.unit, None)
         win.Close()
 
     def on_ids(_s, _e):
@@ -288,46 +521,58 @@ def _pick_units(units, memory, subtitle):
         win.Close()
 
     def on_ok(_s, _e):
-        picked = [r.unit for r in rows if r.Checked]
+        picked = []
+        for unit in units:
+            if unit.skip:
+                continue
+            part = inplace.restrict(unit, ticked)
+            if part is not None:
+                picked.append(part)
         if not picked:
             return
         _save_memory()
         state['result'] = ('go', picked)
         win.Close()
 
-    txt_filter.TextChanged += lambda s, e: _refresh()
-    cbo_category.SelectionChanged += lambda s, e: _refresh()
+    txt_filter.TextChanged += lambda s, e: _rebuild()
     btn_all.Click += on_all
     btn_show.Click += on_show
     btn_ids.Click += on_ids
     btn_ok.Click += on_ok
     btn_cancel.Click += lambda s, e: win.Close()
     grid.AddHandler(CheckBox.ClickEvent, RoutedEventHandler(on_check), True)
+    grid.PreviewMouseLeftButtonDown += on_mouse_down
 
-    _refresh()
+    _rebuild()
     txt_filter.Focus()
     win.ShowDialog()
     return state['result']
 
 
-def _show_copy(review, memory, unit):
-    """Show the next copy of the unit, one at a time, wrapping around. The
-    list says which one is showing in its subtitle when it comes back."""
-    n = len(unit.entries)
-    idx = (memory['shown'].get(unit.rep.key, -1) + 1) % n
-    entry = unit.entries[idx]
+def _show_copy(review, memory, unit, entry):
+    """Show one copy: the one asked for, or, on a shape, the next of its
+    copies, one at a time and wrapping around. The list says which one is
+    showing in its subtitle when it comes back."""
+    entries = [p[0] for p in unit.placements]
+    n = len(entries)
+    if entry is not None:
+        shown = entry
+        idx = None
+    else:
+        idx = (memory['shown'].get(unit.rep.key, -1) + 1) % n
+        shown = entries[idx]
     try:
-        review.show(entry.instances)
+        review.show(shown.instances)
     except Exception as err:
         ui.alert(u"Revit could not show it: {}".format(inplace.err_text(err)),
                  title=TOOL, context=doc.Title)
         return
-    memory['shown'][unit.rep.key] = idx
-    if n > 1:
-        memory['status'] = u"Showing {} {} {} of {}".format(entry.name, DOT,
+    if idx is not None:
+        memory['shown'][unit.rep.key] = idx
+        memory['status'] = u"Showing {} {} {} of {}".format(shown.name, DOT,
                                                             idx + 1, n)
     else:
-        memory['status'] = u"Showing {}".format(entry.name)
+        memory['status'] = u"Showing {}".format(shown.name)
 
 
 # -- The one question -----------------------------------------------------------
@@ -487,7 +732,7 @@ def _ask_new(units, taken):
     total_instances = sum(u.instance_count() for u in units)
     if single:
         rep = units[0].rep
-        lbl_family.Text = rep.name
+        lbl_family.Text = units[0].lead.name
         lbl_detail.Text = u"{}   |   {} instance(s) in this model".format(
             rep.category_name, total_instances)
         if len(units[0].entries) > 1:
@@ -721,15 +966,14 @@ MAX_WARNINGS = 12
 
 def _unit_lines(res, multi, family_label, angle):
     unit = res['unit']
-    rep = unit.rep
     counts = res['counts']
     lines = []
     if len(unit.entries) > 1:
         lines.append(u"IN-PLACE   {} (+ {} identical in-place famil{})".format(
-            rep.name, len(unit.entries) - 1,
+            unit.lead.name, len(unit.entries) - 1,
             u"y" if len(unit.entries) == 2 else u"ies"))
     else:
-        lines.append(u"IN-PLACE   {}".format(rep.name))
+        lines.append(u"IN-PLACE   {}".format(unit.lead.name))
     if res['mode'] == 'new':
         lines.append(u"LOADABLE   {}".format(res['name']))
     else:
@@ -803,7 +1047,7 @@ def _report(mode, results, skipped, not_run, family_label, angles, asked, delete
     if not_run:
         lines.append(u"STOPPED BEFORE THESE (cancelled)")
         for unit in not_run:
-            lines.append(u"  - {}".format(unit.rep.name))
+            lines.append(u"  - {}".format(unit.lead.name))
         lines.append(u"")
     if skipped:
         lines.append(u"SKIPPED ({})".format(len(skipped)))
@@ -869,16 +1113,16 @@ def _gather(review):
     # The list is a modal window, so Revit cannot navigate while it is open:
     # "Show in model" closes it, shows a copy, and opens it again with the same
     # ticks, search and category.
-    memory = {'ticked': set(), 'search': u'', 'category': None, 'shown': {},
-              'status': u''}
-    default_sub = u"Nothing was selected - tick the shapes to replace"
+    memory = {'ticked': set(), 'search': u'', 'expanded': set(), 'selected': None,
+              'shown': {}, 'status': u''}
+    default_sub = u"Nothing was selected - tick the shapes or copies to replace"
     while True:
         answer = _pick_units(units, memory, memory['status'] or default_sub)
         if answer is None:
             return None
-        action, chosen = answer
+        action = answer[0]
         if action == 'show':
-            _show_copy(review, memory, chosen)
+            _show_copy(review, memory, answer[1], answer[2])
             continue
         if action == 'ids':
             text = ui.ask_for_string(
@@ -902,7 +1146,7 @@ def _gather(review):
                         u"{} ({})".format(i, r) for i, r in skipped[:8])),
                     title=TOOL, context=doc.Title)
             return by_ids
-        return chosen
+        return answer[1]
 
 
 def _run():
@@ -976,7 +1220,7 @@ def _run():
                 not_run = units[i:]
                 break
             pb.title = _progress_title(
-                u"{}/{} - {}".format(i + 1, len(units), unit.rep.name))
+                u"{}/{} - {}".format(i + 1, len(units), unit.lead.name))
             pb.update_progress(i, len(units))
             if mode == 'new':
                 res = inplace.convert_new(doc, app, unit, unit.name, folder,

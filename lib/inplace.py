@@ -126,7 +126,7 @@ def free_name(base, taken):
 def base_name(unit):
     """The name a unit's family starts from: the stem when several in-place
     families become one, the in-place name when it is one on its own."""
-    return stem(unit.rep.name) if len(unit.entries) > 1 else unit.rep.name
+    return stem(unit.lead.name) if len(unit.entries) > 1 else unit.lead.name
 
 
 def bbox_of(el):
@@ -351,18 +351,36 @@ class Unit(object):
     the geometry is read from. `turn` carries the representative onto that
     entry; `origin` is where a family built from the representative has its
     origin so that it lands on the entry's first instance.
+
+    included: None for every placement, else the set of entry keys that take
+    part in this run (the copies the user left unticked are out). The
+    representative still gives the geometry even when it is out.
     """
 
     def __init__(self, rep):
         self.rep = rep
         origin = ref_point(rep.box) if rep.box is not None else None
         self.placements = [(rep, 0.0, origin)]
+        self.included = None
         self.note = u''
         self.name = u''
 
     @property
+    def active(self):
+        """The placements that take part in this run."""
+        if self.included is None:
+            return list(self.placements)
+        return [p for p in self.placements if p[0].key in self.included]
+
+    @property
     def entries(self):
-        return [p[0] for p in self.placements]
+        return [p[0] for p in self.active]
+
+    @property
+    def lead(self):
+        """The first family taking part: what the unit is called."""
+        act = self.active
+        return act[0][0] if act else self.rep
 
     @property
     def skip(self):
@@ -370,6 +388,19 @@ class Unit(object):
 
     def instance_count(self):
         return sum(len(e.instances) for e in self.entries)
+
+
+def restrict(unit, keys):
+    """A copy of the unit that only covers the entries whose key is in `keys`,
+    or None when none of them is. Same representative, so the family is still
+    built from the same geometry."""
+    out = Unit(unit.rep)
+    out.placements = list(unit.placements)
+    out.note = unit.note
+    out.included = set(p[0].key for p in unit.placements if p[0].key in keys)
+    if not out.included:
+        return None
+    return out
 
 
 def entries_from_instances(instances, catalogue):
@@ -688,7 +719,7 @@ def unit_targets(unit):
     placed at its own box, unturned, and a warning says so."""
     out = []
     warn = []
-    for entry, turn, point in unit.placements:
+    for entry, turn, point in unit.active:
         src_id = id_val(entry.source.Id)
         for fi in entry.instances:
             if id_val(fi.Id) == src_id:

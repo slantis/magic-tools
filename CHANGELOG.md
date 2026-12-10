@@ -12,10 +12,10 @@ All notable changes to Magic Tools are listed here. The format follows
 ### Added
 
 - **Replace In-Place** (Favorites, Actions): replaces Model In-Place families with loadable
-  ones. The instances come from the selection, or from a list with one row per shape:
+  ones. The instances come from the selection, or from a tree of category, shape and copy:
   in-place copies of one shape (Casework 1, Casework 2...) are matched by their geometry
-  and shown as one row, with search, a category filter, Paste IDs and Show in model (a 3D
-  view called Replace In-Place, one copy at a time). Then pick the path. A new family: one
+  and shown as one shape whose copies can be ticked one by one, with search, Paste IDs and
+  Show in model (a 3D view called Replace In-Place, one copy at a time). Then pick the path. A new family: one
   loadable family (.rfa) per shape, rebuilt from the solids read in the model as free-form
   geometry, placed on every copy at its own position and turn; parameters, per-face
   materials, voids and hosting do not come across. A family already loaded: you pick the
