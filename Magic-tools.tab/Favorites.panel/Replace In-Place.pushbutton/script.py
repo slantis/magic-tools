@@ -16,6 +16,12 @@ from pyrevit import revit
 from slantisui import ui
 import inplace
 import modeless
+# A persistent engine keeps modules from an earlier click; read the engine
+# again so an updated lib/inplace.py is the one that runs.
+try:
+    inplace = reload(inplace)
+except Exception:
+    pass
 import usage
 import working
 
