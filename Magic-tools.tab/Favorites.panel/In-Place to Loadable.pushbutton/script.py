@@ -7,9 +7,11 @@ __doc__ = (
     "Turns a Model In-Place family into a real loadable family (.rfa) and puts "
     "that family everywhere the in-place one was placed.\n\n"
     "How to use:\n"
-    "1. Select one Model In-Place element (or run with nothing selected and "
-    "pick it from the list).\n"
-    "2. Name the new family, choose where the .rfa goes and hit Convert.\n"
+    "1. Select one or more Model In-Place elements, or run with nothing "
+    "selected and tick families in the list (filter by category or search; "
+    "Show in model selects and zooms to the ticked ones).\n"
+    "2. Choose where the .rfa files go and hit Convert. The options are asked "
+    "once for the whole batch.\n"
     "3. Review the report before saving the model.\n\n"
     "WHAT IT CARRIES OVER - and what it cannot. Revit's API cannot open an "
     "in-place family for editing, so the family is not extracted: its solids "
@@ -23,10 +25,18 @@ __doc__ = (
     "where they were. A copy that was rotated or mirrored has a different "
     "bounding box: it is still replaced, and it is listed in the report as "
     "needing a look.\n\n"
+    "SAME SHAPE, ONE FAMILY. Copying an in-place element makes a new in-place "
+    "family, so one shape can sit in the model many times under names like "
+    "'Casework 1', 'Casework 2'. Ticked families with the same geometry are "
+    "checked vertex by vertex (moved or turned about Z is fine) and become ONE "
+    "loadable family, placed once per copy at its own position and angle. "
+    "Mirrored, tilted or different copies convert as their own family, and the "
+    "report says so.\n\n"
     "The in-place family and its instances are deleted only if you tick the "
     "box. The model is modified but NOT saved."
 )
 
+import math
 import os
 import re
 import traceback
@@ -52,6 +62,18 @@ TOOL = u"In-Place to Loadable"
 # Two instances count as "the same shape" when their bounding boxes match to
 # within this, in feet (1/32").
 BOX_TOL = 1.0 / 384.0
+
+# Two in-place families are copies of one shape when their vertices line up
+# to within this, in feet (about 3 mm), after a move plus a turn about Z.
+MATCH_TOL = 0.01
+# A horizontal edge shorter than this, or off level by more than the second
+# figure, says nothing about which way a shape is turned.
+MIN_EDGE = 0.05
+LEVEL_TOL = 1e-4
+# Above this many vertices a shape is not compared: it converts on its own.
+VERTEX_LIMIT = 6000
+# Longest horizontal edges tried as the "same edge" when looking for the turn.
+MAX_EDGE_TRIES = 32
 
 
 # -- Revit helpers -----------------------------------------------------------
@@ -129,6 +151,8 @@ class _Entry(object):
         self.n_solids = 0
         self.meshes = 0
         self.skip = u''          # why this family cannot be converted
+        self.sig = None          # shape signature, None when unreadable
+        self.shape_size = 1      # families in the list with the same signature
 
 
 class _Unit(object):
@@ -385,6 +409,19 @@ _FOOTER = u'''
 _BODY = _BODY.replace("__STATUS_BAD__", ui.STATUS_BAD)
 
 
+def _stem(name):
+    """The name without its trailing number: 'FURNITURE PAD26' -> 'FURNITURE
+    PAD', 'Casework 12' -> 'Casework'. Kept as it is when nothing is left."""
+    stem = re.sub(r'[\s_\-]*\d+$', u'', name or u'').strip()
+    return stem or name
+
+
+def _base_name(unit):
+    """The name a unit's family starts from: the stem when several in-place
+    families become one, the in-place name when it is one on its own."""
+    return _stem(unit.rep.name) if len(unit.entries) > 1 else unit.rep.name
+
+
 def _free_name(base, taken):
     """A family name not in `taken`: the base, else '<base> Loadable', else
     '<base> Loadable 2', and so on."""
@@ -432,18 +469,25 @@ def _ask(units, taken):
         lbl_family.Text = rep.name
         lbl_detail.Text = u"{}   |   {} instance(s) in this model".format(
             rep.category_name, total_instances)
+        if len(units[0].entries) > 1:
+            lbl_detail.Text += (u"\n{} in-place families have this same shape "
+                                u"and become ONE loadable family."
+                                .format(len(units[0].entries)))
         lbl_count.Text = u"{} solid(s) will be rebuilt".format(rep.n_solids)
         if rep.meshes:
             lbl_count.Text += (u"   |   {} mesh-only bit(s) cannot be"
                                .format(rep.meshes))
-        txt_name.Text = _free_name(rep.name, taken)
+        txt_name.Text = _free_name(_base_name(units[0]), taken)
     else:
         n_fam = sum(len(u.entries) for u in units)
+        n_shared = sum(1 for u in units if len(u.entries) > 1)
         lbl_family.Text = u"{} loadable families will be built".format(len(units))
         lbl_detail.Text = (u"From {} in-place families, {} instance(s) in this "
-                           u"model.\nEach family is named after its in-place "
-                           u"one; the report lists every name.".format(
-                               n_fam, total_instances))
+                           u"model.\n{} of the shapes are shared by several "
+                           u"families and are built once.\nEach family is named "
+                           u"after its in-place one (the common name without its "
+                           u"number for shared shapes); the report lists every "
+                           u"name.".format(n_fam, total_instances, n_shared))
         lbl_count.Text = u"One .rfa per family, all in the same folder"
         win.FindName("hdrName").Visibility = Visibility.Collapsed
         txt_name.Visibility = Visibility.Collapsed
@@ -987,6 +1031,14 @@ def _unit_lines(res, multi):
     else:
         lines.append(u"IN-PLACE   {}".format(rep.name))
     lines.append(u"LOADABLE   {}".format(res['name']))
+    if len(unit.entries) > 1:
+        turned = sum(1 for p in unit.placements if abs(p[1]) > 1e-9)
+        names = [e.name for e in unit.entries]
+        shown = u", ".join(names[:20])
+        if len(names) > 20:
+            shown += u", ... and {} more".format(len(names) - 20)
+        lines.append(u"SAME SHAPE {} in-place families merged ({} of them turned "
+                     u"about Z): {}".format(len(names), turned, shown))
     if res['made'] or res['ok']:
         lines.append(u"SAVED TO   {}".format(res['path']))
     if res['error']:
@@ -1094,8 +1146,10 @@ def _progress_title(text):
 
 
 def _sign(entry):
-    """Read the geometry of one family: how many solids, and whether it can
-    be converted at all."""
+    """Read the geometry of one family: whether it can be converted at all,
+    and its signature. The signature does not change when the shape is moved,
+    rotated or mirrored: category, solid count, face count, edge count, total
+    volume (3 decimals) and total surface area (2 decimals)."""
     if entry.box is None:
         entry.skip = u"no bounding box, so there is no reliable origin"
         return
@@ -1104,10 +1158,231 @@ def _sign(entry):
     entry.n_solids = len(solids)
     if not solids:
         entry.skip = u"no solid geometry (lines, symbolic or mesh-only)"
+        return
+    try:
+        entry.sig = (entry.category_name, len(solids),
+                     sum(sd.Faces.Size for sd in solids),
+                     sum(sd.Edges.Size for sd in solids),
+                     round(sum(sd.Volume for sd in solids), 3),
+                     round(sum(sd.SurfaceArea for sd in solids), 2))
+    except Exception:
+        entry.sig = None
+
+
+def _count_shapes(entries):
+    """Fill shape_size: how many families of the list share each signature."""
+    tally = {}
+    for e in entries:
+        if e.sig is not None:
+            tally[e.sig] = tally.get(e.sig, 0) + 1
+    for e in entries:
+        e.shape_size = tally.get(e.sig, 1) if e.sig is not None else 1
+
+
+# -- Same shape, found again --------------------------------------------------
+
+def _shape_data(entry):
+    """What the comparison needs of one family: its vertices, the volume
+    centroid and its horizontal edges as (length, direction), longest first.
+    None when it cannot be read or is too big to compare."""
+    solids, _meshes = _collect_solids(entry.source)
+    if not solids:
+        return None
+    verts = []
+    horizontal = []
+    weight = 0.0
+    cx = cy = cz = 0.0
+    try:
+        for solid in solids:
+            vol = solid.Volume
+            c = solid.ComputeCentroid()
+            cx += c.X * vol
+            cy += c.Y * vol
+            cz += c.Z * vol
+            weight += vol
+            for edge in solid.Edges:
+                crv = edge.AsCurve()
+                a = crv.GetEndPoint(0)
+                b = crv.GetEndPoint(1)
+                verts.append((a.X, a.Y, a.Z))
+                verts.append((b.X, b.Y, b.Z))
+                if isinstance(crv, DB.Line):
+                    dx, dy, dz = b.X - a.X, b.Y - a.Y, b.Z - a.Z
+                    length = math.sqrt(dx * dx + dy * dy)
+                    if length > MIN_EDGE and abs(dz) <= LEVEL_TOL:
+                        horizontal.append((length, math.atan2(dy, dx)))
+            if len(verts) > VERTEX_LIMIT:
+                return None
+    except Exception:
+        return None
+    if weight <= 0:
+        return None
+    horizontal.sort(reverse=True)
+    return {'verts': verts, 'centroid': (cx / weight, cy / weight, cz / weight),
+            'horizontal': horizontal, 'grid': None}
+
+
+def _grid_of(points):
+    """Points in a hash of MATCH_TOL-sized cells, for nearest-point checks."""
+    grid = {}
+    for p in points:
+        key = (int(math.floor(p[0] / MATCH_TOL)), int(math.floor(p[1] / MATCH_TOL)),
+               int(math.floor(p[2] / MATCH_TOL)))
+        grid.setdefault(key, []).append(p)
+    return grid
+
+
+def _has_near(grid, x, y, z):
+    ix = int(math.floor(x / MATCH_TOL))
+    iy = int(math.floor(y / MATCH_TOL))
+    iz = int(math.floor(z / MATCH_TOL))
+    limit = MATCH_TOL * MATCH_TOL
+    for i in (ix - 1, ix, ix + 1):
+        for j in (iy - 1, iy, iy + 1):
+            for k in (iz - 1, iz, iz + 1):
+                for p in grid.get((i, j, k), ()):
+                    if ((p[0] - x) ** 2 + (p[1] - y) ** 2 +
+                            (p[2] - z) ** 2) <= limit:
+                        return True
+    return False
+
+
+def _turned(point, centre, angle, target):
+    """`point`, turned by `angle` about the vertical through `centre`, then
+    moved so `centre` lands on `target`."""
+    ca, sa = math.cos(angle), math.sin(angle)
+    dx, dy = point[0] - centre[0], point[1] - centre[1]
+    return (target[0] + dx * ca - dy * sa,
+            target[1] + dx * sa + dy * ca,
+            target[2] + point[2] - centre[2])
+
+
+def _candidate_angles(rep, mem):
+    """Angles to try, in order: the one that lines the longest horizontal
+    edge of the representative up with each equally long edge of the member,
+    each followed by +90, +180 and +270 degrees, then 0/90/180/270."""
+    full = 2.0 * math.pi
+    out = []
+
+    def add(angle):
+        angle = angle % full
+        for other in out:
+            d = abs(angle - other)
+            if min(d, full - d) < 1e-4:
+                return
+        out.append(angle)
+
+    if rep['horizontal'] and mem['horizontal']:
+        top_len, top_dir = rep['horizontal'][0]
+        ties = []
+        for length, direction in mem['horizontal']:
+            if length < top_len - MATCH_TOL:
+                break
+            if length <= top_len + MATCH_TOL:
+                ties.append(direction)
+        for direction in ties[:MAX_EDGE_TRIES]:
+            for k in range(4):
+                add(direction - top_dir + k * math.pi / 2.0)
+    for k in range(4):
+        add(k * math.pi / 2.0)
+    return out
+
+
+def _vertices_match(rep, mem, angle):
+    """True when turning the representative by `angle` and moving it onto the
+    member puts every vertex within MATCH_TOL of a vertex of the other, both
+    ways round."""
+    if mem['grid'] is None:
+        mem['grid'] = _grid_of(mem['verts'])
+    moved = []
+    for v in rep['verts']:
+        q = _turned(v, rep['centroid'], angle, mem['centroid'])
+        if not _has_near(mem['grid'], q[0], q[1], q[2]):
+            return False
+        moved.append(q)
+    back = _grid_of(moved)
+    for v in mem['verts']:
+        if not _has_near(back, v[0], v[1], v[2]):
+            return False
+    return True
+
+
+def _find_turn(rep, mem):
+    """The turn about Z (radians) that carries the representative onto the
+    member, or None when there is none: a mirrored copy, a tilted one, or a
+    shape that only looked the same."""
+    for angle in _candidate_angles(rep, mem):
+        if _vertices_match(rep, mem, angle):
+            return angle if angle <= math.pi else angle - 2.0 * math.pi
+    return None
+
+
+def _build_units(entries, tick=None):
+    """Group the families by signature, then confirm each candidate against
+    the group's representative by its geometry. Whatever does not match
+    becomes a family of its own, so it never gets a wrong shape."""
+    by_sig = {}
+    order = []
+    for e in entries:
+        if e.sig not in by_sig:
+            by_sig[e.sig] = []
+            order.append(e.sig)
+        by_sig[e.sig].append(e)
+
+    units = []
+    for sig in order:
+        pending = list(by_sig[sig])
+        later_round = False
+        while pending:
+            rep = pending.pop(0)
+            unit = _Unit(rep)
+            units.append(unit)
+            if tick:
+                tick(rep)
+            if later_round:
+                unit.note = (u"Its shape signature matched other families, but "
+                             u"its geometry did not line up with them (mirrored, "
+                             u"tilted or just different), so it was converted "
+                             u"as its own family.")
+            if not pending:
+                break
+            rep_shape = _shape_data(rep) if sig is not None else None
+            if rep_shape is None:
+                for other in pending:
+                    nxt = _Unit(other)
+                    nxt.note = (u"Could not be compared with the families that "
+                                u"share its signature, so it was converted as "
+                                u"its own family.")
+                    units.append(nxt)
+                    if tick:
+                        tick(other)
+                break
+            leftover = []
+            origin = _ref_point(rep.box)
+            origin = (origin.X, origin.Y, origin.Z)
+            for other in pending:
+                if tick:
+                    tick(other)
+                mem_shape = _shape_data(other)
+                angle = _find_turn(rep_shape, mem_shape) if mem_shape else None
+                if angle is None:
+                    leftover.append(other)
+                    continue
+                # Where the new family's origin goes so the copy lands exactly
+                # on the member: the origin, turned and moved like everything else.
+                q = _turned(origin, rep_shape['centroid'], angle,
+                            mem_shape['centroid'])
+                unit.placements.append((other, angle, DB.XYZ(q[0], q[1], q[2])))
+            pending = leftover
+            later_round = True
+    return units
 
 
 def _label(entry):
     text = u"{}   -   {}".format(entry.name, entry.category_name)
+    if entry.shape_size > 1:
+        text += u"   (same shape as {} other{})".format(
+            entry.shape_size - 1, u"" if entry.shape_size == 2 else u"s")
     if len(entry.instances) > 1:
         text += u"   ({} instances)".format(len(entry.instances))
     if entry.skip:
@@ -1136,13 +1411,15 @@ with usage.tool_run(__file__) as run:
                 script.exit()
 
             entries = [_Entry(f, i) for f, i in catalogue.values()]
-            entries.sort(key=lambda e: (e.category_name.lower(), e.name.lower()))
+            entries.sort(key=lambda e: (e.category_name.lower(),
+                                         _stem(e.name).lower(), e.name.lower()))
             with ui.ProgressBar(title=_progress_title(u"Reading geometry"),
                                 cancellable=False) as pb:
                 for i, entry in enumerate(entries):
                     pb.update_progress(i, len(entries))
                     _sign(entry)
                 pb.update_progress(len(entries), len(entries))
+            _count_shapes(entries)
             # The list is a modal window, so Revit cannot navigate while it is
             # open: "Show in model" closes it, shows, and opens it again with
             # the same ticks and search.
@@ -1182,6 +1459,7 @@ with usage.tool_run(__file__) as run:
                 picked.append(entry)
             for entry in picked:
                 _sign(entry)
+            _count_shapes(picked)
 
         skipped = [e for e in picked if e.skip]
         todo = [e for e in picked if not e.skip]
@@ -1197,7 +1475,18 @@ with usage.tool_run(__file__) as run:
             ui.alert(message, title=TOOL, width=520, context=doc.Title)
             script.exit()
 
-        units = [_Unit(e) for e in todo]
+        # Same signature is only a candidate: each one is confirmed against
+        # the group's first family by its geometry before it is merged.
+        if len(todo) > 1:
+            done = [0]
+            with ui.ProgressBar(title=_progress_title(u"Comparing shapes"),
+                                cancellable=False) as pb:
+                def _tick(_entry):
+                    done[0] += 1
+                    pb.update_progress(min(done[0], len(todo)), len(todo))
+                units = _build_units(todo, _tick)
+        else:
+            units = _build_units(todo)
         taken = _family_names()
         answer = _ask(units, taken)
         if not answer:
@@ -1208,7 +1497,7 @@ with usage.tool_run(__file__) as run:
             if single_name is not None:
                 unit.name = single_name
             else:
-                unit.name = _free_name(unit.rep.name, taken)
+                unit.name = _free_name(_base_name(unit), taken)
             taken.add(unit.name)
 
         results = []
