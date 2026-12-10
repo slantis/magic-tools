@@ -11,7 +11,7 @@ All notable changes to Magic Tools are listed here. The format follows
 
 ### Added
 
-- **Replace In-Place** (Favorites, Actions): replaces Model In-Place families with loadable
+- **Replace In-Place** (Favorites, Model & BIM): replaces Model In-Place families with loadable
   ones. The instances come from the selection, or from a tree of category, shape and copy:
   in-place copies of one shape (Casework 1, Casework 2...) are matched by their geometry
   and shown as one shape whose copies can be ticked one by one, with search, Paste IDs and
@@ -22,15 +22,20 @@ All notable changes to Magic Tools are listed here. The format follows
   family and type and one rotation per shape, each copy goes at the bounding-box center of
   its original and turned copies follow on their own. The originals are deleted only if you
   confirm, one undo step per shape, and the model is modified but not saved.
-- **Grid Sync** (Favorites, Annotate): copies the 2D extents of the selected grids from the
+- **Grid Sync** (Favorites, Documentation): copies the 2D extents of the selected grids from the
   active view to the views you pick, with filters for scope box, placed on a sheet and
   print set.
-- **Match Reference Sheet Plan** (Favorites, Annotate): makes plan sheets look like a
+- **Match Reference Sheet Plan** (Favorites, Documentation): makes plan sheets look like a
   reference sheet that is already right. It lists the sheets that hold one plan view at
   the reference's scale and gives each one the reference's crop (rectangle, drawn outline
   or scope box), the same spot on the sheet relative to its titleblock, and the title and
   north arrow where the reference has them. Compare previews every change; Apply is one
   undo step.
+
+### Changed
+
+- All Magic Tools and the Favorites panel use the groups of Magic Tools 2.0:
+  Documentation, Views & Graphics, and Model & BIM.
 
 ### Fixed
 
@@ -41,6 +46,7 @@ All notable changes to Magic Tools are listed here. The format follows
 - **Parent Sheet** finds schedules and panel schedules placed on a sheet, not only views,
   and when the active view (a legend, for example) is on more than one sheet it lets you
   pick which one to open.
+- Unstarred tools no longer stay on the ribbon drawn grey on Revit 2026.
 
 ## [0.3.0] - 2026-10-09
 
