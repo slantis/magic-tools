@@ -254,14 +254,22 @@ def veil(item, show):
             box = None
         if box is None:
             box = CheckBox()
-            box.IsChecked = show
+            box.IsChecked = True      # as pyRevit drew it; the pulse below hides
             link = Binding("IsChecked")
             link.Source = box
             link.Mode = BindingMode.OneWay
             item.IsVisibleBinding = link     # once per button and session
             store[key] = box
-        elif bool(box.IsChecked) != show:
-            box.IsChecked = show
+        if show:
+            if not bool(box.IsChecked):
+                box.IsChecked = True
+        else:
+            # Pulse, every sync: on Revit 2026 a button the window already
+            # drew kept being drawn (greyed out) while its item said hidden;
+            # only a real True -> False change reaches the drawn control.
+            # Both writes land in one dispatcher frame, so nothing flashes.
+            box.IsChecked = True
+            box.IsChecked = False
         return True
     except Exception as ex:
         print("favbar: could not bind '{0}' -> {1}".format(
