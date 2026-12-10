@@ -44,6 +44,7 @@ import traceback
 from pyrevit import revit, DB, script
 from slantisui import ui
 import usage
+import working
 
 import clr
 clr.AddReference("System.Windows.Forms")
@@ -1413,8 +1414,8 @@ with usage.tool_run(__file__) as run:
             entries = [_Entry(f, i) for f, i in catalogue.values()]
             entries.sort(key=lambda e: (e.category_name.lower(),
                                          _stem(e.name).lower(), e.name.lower()))
-            with ui.ProgressBar(title=_progress_title(u"Reading geometry"),
-                                cancellable=False) as pb:
+            with working.Working(title=_progress_title(u"Reading geometry"),
+                                 cancellable=False, pose="inspect", tool=TOOL) as pb:
                 for i, entry in enumerate(entries):
                     pb.update_progress(i, len(entries))
                     _sign(entry)
@@ -1479,8 +1480,8 @@ with usage.tool_run(__file__) as run:
         # the group's first family by its geometry before it is merged.
         if len(todo) > 1:
             done = [0]
-            with ui.ProgressBar(title=_progress_title(u"Comparing shapes"),
-                                cancellable=False) as pb:
+            with working.Working(title=_progress_title(u"Comparing shapes"),
+                                 cancellable=False, pose="inspect", tool=TOOL) as pb:
                 def _tick(_entry):
                     done[0] += 1
                     pb.update_progress(min(done[0], len(todo)), len(todo))
@@ -1506,8 +1507,8 @@ with usage.tool_run(__file__) as run:
             results.append(_convert_unit(units[0], units[0].name, folder,
                                          template, keep_category, delete_source))
         else:
-            with ui.ProgressBar(title=_progress_title(u"Converting"),
-                                cancellable=True) as pb:
+            with working.Working(title=_progress_title(u"Converting"),
+                                 cancellable=True, pose="pack", tool=TOOL) as pb:
                 for i, unit in enumerate(units):
                     if pb.cancelled:
                         not_run = units[i:]
