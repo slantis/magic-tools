@@ -749,7 +749,7 @@ def _new_result(unit):
             'replaced': [],
             'new_ids': [],            # the new instances, for the report's Select / Show
             'given': {'phases': set(), 'worksets': set(), 'options': set(),
-                      'unset': set()},
+                      'unset': set(), 'unjoined': 0, 'joined': 0},
             'family_type': u''}
 
 
@@ -815,6 +815,64 @@ def _inherit(doc, new, old, res):
             given['options'].add(label)
     except Exception:
         pass
+
+
+def _joined_ids(doc, element):
+    """Ids of the elements this one is joined to (empty when it cannot join)."""
+    try:
+        return set(id_val(i) for i in DB.JoinGeometryUtils.GetJoinedElements(doc, element))
+    except Exception:
+        return set()
+
+
+def _match_joins(doc, pairs, res):
+    """Make each new instance's joins the ones its original had. Revit joins a
+    new column or wall instance to whatever it overlaps as it is created, and
+    the join cuts it (a converted column came out at 53% of its volume), while
+    the in-place original had no joins. So: unjoin what the original was not
+    joined to; where the original WAS joined, join the new one to the same
+    element (or to that element's own replacement). pairs: [(new, original)].
+    Needs a regenerate first, since the automatic joins appear then. Runs in
+    the placement transaction; every step best effort."""
+    if not pairs:
+        return
+    try:
+        doc.Regenerate()
+    except Exception:
+        pass
+    given = res['given']
+    newof = {}
+    for new, old in pairs:
+        try:
+            newof[id_val(old.Id)] = new
+        except Exception:
+            pass
+    for new, old in pairs:
+        try:
+            had = _joined_ids(doc, old)
+            now = _joined_ids(doc, new)
+            want = set()
+            for j in had:
+                other = newof.get(j)
+                want.add(id_val(other.Id) if other is not None else j)
+            for j in now - want:
+                try:
+                    other = doc.GetElement(make_eid(j))
+                    if other is not None and DB.JoinGeometryUtils.AreElementsJoined(doc, new, other):
+                        DB.JoinGeometryUtils.UnjoinGeometry(doc, new, other)
+                        given['unjoined'] += 1
+                except Exception:
+                    pass
+            for j in want - now:
+                try:
+                    other = doc.GetElement(make_eid(j))
+                    if other is not None and not DB.JoinGeometryUtils.AreElementsJoined(doc, new, other):
+                        DB.JoinGeometryUtils.JoinGeometry(doc, new, other)
+                        given['joined'] += 1
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
 
 def _rotate_at(doc, element_id, point, angle):
@@ -917,6 +975,7 @@ def _place_new(doc, unit, new_family, res):
         if not symbol.IsActive:
             symbol.Activate()
             doc.Regenerate()
+        pairs = []
         for tg in targets:
             try:
                 new_inst = doc.Create.NewFamilyInstance(
@@ -925,6 +984,7 @@ def _place_new(doc, unit, new_family, res):
                     _rotate_at(doc, new_inst.Id, tg.point, tg.turn)
                     counts['rotated'] += 1
                 _inherit(doc, new_inst, tg.fi, res)
+                pairs.append((new_inst, tg.fi))
                 counts['placed'] += 1
                 res['replaced'].append((tg.entry, tg.fi.Id))
                 res['new_ids'].append(new_inst.Id)
@@ -937,6 +997,7 @@ def _place_new(doc, unit, new_family, res):
                 counts['failed'] += 1
                 res['warnings'].append(u"Element {} could not be replaced: {}"
                                        .format(id_val(tg.fi.Id), err_text(err)))
+        _match_joins(doc, pairs, res)
         t.Commit()
     except Exception:
         if t.HasStarted() and not t.HasEnded():
@@ -1099,6 +1160,7 @@ def convert_existing(doc, unit, symbol, group_degrees, calib):
             if not symbol.IsActive:
                 symbol.Activate()
                 doc.Regenerate()
+            pairs = []
             for tg in targets:
                 center = bbox_center(tg.fi)
                 if center is None:
@@ -1115,6 +1177,7 @@ def convert_existing(doc, unit, symbol, group_degrees, calib):
                                            .format(id_val(tg.fi.Id), err_text(err)))
                     continue
                 _inherit(doc, new_inst, tg.fi, res)
+                pairs.append((new_inst, tg.fi))
                 counts['placed'] += 1
                 if abs(total) > 1e-9:
                     counts['rotated'] += 1
@@ -1125,6 +1188,7 @@ def convert_existing(doc, unit, symbol, group_degrees, calib):
                         u"Element {} had a different bounding box from the rest "
                         u"of its family - it was probably rotated or mirrored, "
                         u"so check its orientation.".format(id_val(tg.fi.Id)))
+            _match_joins(doc, pairs, res)
             t.Commit()
         except Exception:
             if t.HasStarted() and not t.HasEnded():

@@ -1513,7 +1513,7 @@ def _unit_lines(res, multi, family_label, angle):
         lines.append(u"  solids left out                     {}".format(res['failed']))
         lines.append(u"  mesh-only pieces skipped            {}".format(res['meshes']))
     given = res['given']
-    if given['phases'] or given['worksets']:
+    if given['phases'] or given['worksets'] or given['unjoined'] or given['joined']:
         lines.append(u"")
         lines.append(u"GIVEN      what each new instance took from its original:")
         if given['phases']:
@@ -1522,6 +1522,11 @@ def _unit_lines(res, multi, family_label, angle):
         if given['worksets']:
             lines.append(u"  workset                             {}".format(
                 u", ".join(sorted(given['worksets']))))
+    if given['unjoined'] or given['joined']:
+        lines.append(u"  geometry joins                      {} unjoined (Revit "
+                     u"joined the new instance to walls or other elements the "
+                     u"original was not joined to), {} joined like the "
+                     u"original".format(given['unjoined'], given['joined']))
     if given['unset']:
         lines.append(u"  could not be given                  {}".format(
             u", ".join(sorted(given['unset']))))
