@@ -536,6 +536,22 @@ class Working(object):
             self._drop()
         return self
 
+    def hide(self):
+        """Get the panel off the screen while something else needs the person
+        (the panel is Topmost and would cover a Revit dialog). Never raises."""
+        try:
+            if self.mode == 'host' and self.win is not None:
+                self.win.Hide()
+        except Exception:
+            pass
+
+    def show(self):
+        try:
+            if self.mode == 'host' and self.win is not None:
+                self.win.Show()
+        except Exception:
+            pass
+
     def _drop(self):
         win, self.win, self.view = self.win, None, None
         mode, self.mode = self.mode, None

@@ -1130,7 +1130,7 @@ def _ask_mode(units):
     win.FindName("btnNew").Click += choose('new')
     win.FindName("btnExisting").Click += choose('existing')
     win.FindName("btnCancel").Click += lambda s, e: win.Close()
-    win.ShowDialog()
+    ui.show_modal(win)
     return state['mode']
 
 
@@ -1338,7 +1338,7 @@ def _ask_new(units, taken):
     if single:
         txt_name.Focus()
         txt_name.SelectAll()
-    win.ShowDialog()
+    ui.show_modal(win)
     return state['result']
 
 
@@ -1467,7 +1467,7 @@ def _ask_angles(units, fam_name, type_name):
 
     win.FindName("btnPlace").Click += on_place
     win.FindName("btnCancel").Click += lambda s, e: win.Close()
-    win.ShowDialog()
+    ui.show_modal(win)
     return state['result']
 
 
@@ -1527,6 +1527,9 @@ def _unit_lines(res, multi, family_label, angle):
                      u"joined the new instance to walls or other elements the "
                      u"original was not joined to), {} joined like the "
                      u"original".format(given['unjoined'], given['joined']))
+    if res['suppressed']:
+        lines.append(u"  Revit warnings dismissed            {}".format(
+            u"; ".join(res['suppressed'][:4])))
     if given['unset']:
         lines.append(u"  could not be given                  {}".format(
             u", ".join(sorted(given['unset']))))
@@ -1953,7 +1956,10 @@ def _convert(picked):
             title=TOOL, width=520, context=doc.Title)
         return None
 
+    inplace.HOOKS['log'] = _log
+    _log(u"convert: asking the path")
     mode = _ask_mode(units)
+    _log(u"convert: path answer {}".format(mode))
     if mode is None:
         return None
 
@@ -1964,7 +1970,9 @@ def _convert(picked):
     angles = {}
     if mode == 'new':
         taken = inplace.family_names(doc)
+        _log(u"convert: asking the family options")
         answer = _ask_new(units, taken)
+        _log(u"convert: family options answered: {}".format(bool(answer)))
         if not answer:
             return None
         single_name, folder, template, keep_category = answer
@@ -1973,14 +1981,18 @@ def _convert(picked):
                          inplace.free_name(inplace.base_name(unit), taken))
             taken.add(unit.name)
     else:
+        _log(u"convert: asking for the family and type")
         picked_type = _pick_symbol()
+        _log(u"convert: family and type answered: {}".format(picked_type is not None))
         if picked_type is None:
             return None
         family, symbol = picked_type
         family_label = u"{} : {}".format(inplace.name_of(family),
                                          inplace.name_of(symbol))
+        _log(u"convert: asking the angles")
         angles = _ask_angles(units, inplace.name_of(family),
                              inplace.name_of(symbol))
+        _log(u"convert: angles answered: {}".format(angles is not None))
         if angles is None:
             return None
 
@@ -1989,10 +2001,16 @@ def _convert(picked):
     calib = {'offset': None}
     with working.Working(title=_progress_title(u"Replacing"), cancellable=True,
                          pose="pack", tool=TOOL) as pb:
+        inplace.HOOKS['hide'] = pb.hide
+        inplace.HOOKS['show'] = pb.show
+        _log(u"convert: Replacing panel up, {} shape(s)".format(len(units)))
         for i, unit in enumerate(units):
             if pb.cancelled:
                 not_run = units[i:]
                 break
+            pb.show()
+            _log(u"convert: shape {}/{} start: {}".format(i + 1, len(units),
+                                                         unit.lead.name))
             pb.title = _progress_title(
                 u"{}/{} - {}".format(i + 1, len(units), unit.lead.name))
             pb.update_progress(i, len(units))
@@ -2004,7 +2022,12 @@ def _convert(picked):
                                                angles.get(unit.rep.key, 0.0),
                                                calib)
             results.append(res)
+            _log(u"convert: shape {}/{} done: ok={} placed={} failed={}".format(
+                i + 1, len(units), res['ok'], res['counts']['placed'],
+                res['counts']['failed']))
         pb.update_progress(len(units), len(units))
+        inplace.HOOKS['hide'] = inplace.HOOKS['show'] = None
+    _log(u"convert: Replacing panel closed")
 
     # The one question about the originals, asked once, after the new
     # instances exist: a failed one keeps its original.
@@ -2020,15 +2043,21 @@ def _convert(picked):
         if failed:
             msg += (u"\n\n{} could not be replaced; their originals stay in the "
                     u"model (listed in the report).".format(failed))
-        if ui.confirm(msg, title=TOOL, yes_text="Delete originals",
-                      context=doc.Title):
+        _log(u"convert: asking whether to delete the originals")
+        answer = ui.confirm(msg, title=TOOL, yes_text="Delete originals",
+                            context=doc.Title)
+        _log(u"convert: delete originals answered: {}".format(answer))
+        if answer:
             deleted = True
             with working.Working(title=_progress_title(u"Deleting originals"),
                                  cancellable=False, pose="tidy", tool=TOOL) as pb:
+                inplace.HOOKS['hide'] = pb.hide
                 for i, res in enumerate(results):
                     pb.update_progress(i, len(results))
                     inplace.delete_originals(doc, res)
                 pb.update_progress(len(results), len(results))
+                inplace.HOOKS['hide'] = None
+            _log(u"convert: originals deleted")
 
     if any(not r['ok'] for r in results):
         return ('error', (mode, results, skipped, not_run, family_label, angles,

@@ -750,6 +750,7 @@ def _new_result(unit):
             'new_ids': [],            # the new instances, for the report's Select / Show
             'given': {'phases': set(), 'worksets': set(), 'options': set(),
                       'unset': set(), 'unjoined': 0, 'joined': 0},
+            'suppressed': [],         # Revit warnings dismissed while committing
             'family_type': u''}
 
 
@@ -817,6 +818,63 @@ def _inherit(doc, new, old, res):
         pass
 
 
+# Set by the tool: 'log' writes a line to the modeless log, 'hide' / 'show' take
+# the Working panel (Topmost, so it would cover a Revit dialog) off the screen
+# and back.
+HOOKS = {'log': None, 'hide': None, 'show': None}
+
+
+def trace(text):
+    try:
+        if HOOKS['log'] is not None:
+            HOOKS['log'](text)
+    except Exception:
+        pass
+
+
+class _Quiet(DB.IFailuresPreprocessor):
+    """Dismiss the warnings Revit raises while the replacement commits. A new
+    instance sitting on its original, a join that does not intersect and the
+    like are warnings Revit may put in a dialog, and the Working panel is
+    Topmost: the dialog opened behind it, nobody could answer it, and the
+    conversion waited inside Commit for minutes (2026-12-10). Warnings go (their
+    text is kept for the report); an error Revit cannot settle is left to it,
+    with the panel hidden so the dialog can be seen."""
+
+    def __init__(self, res):
+        self.res = res
+
+    def PreprocessFailures(self, accessor):
+        try:
+            hard = False
+            for msg in accessor.GetFailureMessages():
+                if msg.GetSeverity() == DB.FailureSeverity.Warning:
+                    text = to_text(msg.GetDescriptionText())
+                    trace(u"revit warning dismissed: {}".format(text))
+                    if text not in self.res['suppressed']:
+                        self.res['suppressed'].append(text)
+                else:
+                    hard = True
+                    trace(u"revit ERROR left to the person: {}".format(
+                        to_text(msg.GetDescriptionText())))
+            accessor.DeleteAllWarnings()
+            if hard and HOOKS['hide'] is not None:
+                HOOKS['hide']()
+        except Exception:
+            pass
+        return DB.FailureProcessingResult.Continue
+
+
+def _quiet(t, res):
+    """Put the warning-dismissing preprocessor on an open transaction."""
+    try:
+        opts = t.GetFailureHandlingOptions()
+        opts.SetFailuresPreprocessor(_Quiet(res))
+        t.SetFailureHandlingOptions(opts)
+    except Exception:
+        pass
+
+
 def _joined_ids(doc, element):
     """Ids of the elements this one is joined to (empty when it cannot join)."""
     try:
@@ -840,6 +898,7 @@ def _match_joins(doc, pairs, res):
         doc.Regenerate()
     except Exception:
         pass
+    trace(u"joins: regenerated, matching {} instance(s)".format(len(pairs)))
     given = res['given']
     newof = {}
     for new, old in pairs:
@@ -971,6 +1030,8 @@ def _place_new(doc, unit, new_family, res):
 
     t = DB.Transaction(doc, "Replace in-place with loadable family")
     t.Start()
+    _quiet(t, res)
+    trace(u"placement (new family): transaction started, {} target(s)".format(len(targets)))
     try:
         if not symbol.IsActive:
             symbol.Activate()
@@ -997,8 +1058,11 @@ def _place_new(doc, unit, new_family, res):
                 counts['failed'] += 1
                 res['warnings'].append(u"Element {} could not be replaced: {}"
                                        .format(id_val(tg.fi.Id), err_text(err)))
+        trace(u"placement (new family): matching joins")
         _match_joins(doc, pairs, res)
+        trace(u"placement (new family): committing")
         t.Commit()
+        trace(u"placement (new family): committed")
     except Exception:
         if t.HasStarted() and not t.HasEnded():
             t.RollBack()
@@ -1156,6 +1220,8 @@ def convert_existing(doc, unit, symbol, group_degrees, calib):
     try:
         t = DB.Transaction(doc, "Replace In-Place")
         t.Start()
+        _quiet(t, res)
+        trace(u"placement (loaded family): transaction started, {} target(s)".format(len(targets)))
         try:
             if not symbol.IsActive:
                 symbol.Activate()
@@ -1188,8 +1254,11 @@ def convert_existing(doc, unit, symbol, group_degrees, calib):
                         u"Element {} had a different bounding box from the rest "
                         u"of its family - it was probably rotated or mirrored, "
                         u"so check its orientation.".format(id_val(tg.fi.Id)))
+            trace(u"placement (loaded family): matching joins")
             _match_joins(doc, pairs, res)
+            trace(u"placement (loaded family): committing")
             t.Commit()
+            trace(u"placement (loaded family): committed")
         except Exception:
             if t.HasStarted() and not t.HasEnded():
                 t.RollBack()
@@ -1221,6 +1290,8 @@ def delete_originals(doc, res):
         return
     t = DB.Transaction(doc, "Delete original in-place elements")
     t.Start()
+    _quiet(t, res)
+    trace(u"delete originals: transaction started")
     try:
         for entry in unit.entries:
             ids = [i for (e, i) in res['replaced'] if e is entry]
@@ -1257,7 +1328,9 @@ def delete_originals(doc, res):
                         u"The in-place family '{}' is still in the model, Revit "
                         u"would not delete it ({}) - purge it by hand."
                         .format(entry.name, err_text(err)))
+        trace(u"delete originals: committing")
         t.Commit()
+        trace(u"delete originals: committed")
     except Exception as err:
         if t.HasStarted() and not t.HasEnded():
             t.RollBack()
