@@ -697,7 +697,13 @@ def _open_window(units):
                   u"The list works as usual.")
             return u"no PreviewControl in this Revit"
         try:
-            review.show(live)
+            changes = review.show(live)
+            _log(u"preview made visible: {}".format(
+                u", ".join(changes) if changes else u"nothing to change"))
+        except inplace.PreviewNote as note:
+            state['shown'] = None
+            _pane(inplace.err_text(note))
+            return u"not previewable: {}".format(note)
         except Exception as err:
             state['shown'] = None
             _pane(u"The preview could not be prepared: {}".format(

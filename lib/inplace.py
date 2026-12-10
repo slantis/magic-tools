@@ -1127,6 +1127,10 @@ def alive(doc, element):
         return False
 
 
+class PreviewNote(Exception):
+    """A copy the preview cannot show, with the sentence to put in its place."""
+
+
 ACCENT = (0xE8, 0x83, 0x3C)       # the /slantis orange: marks the copy being previewed
 
 
@@ -1269,6 +1273,85 @@ class Review(object):
         except Exception:
             pass
 
+    def _design_option_note(self, instances):
+        """The sentence for a copy in a secondary design option, or None. A view
+        has no API setting to show a given option (the API only reads the
+        active one), and a new 3D view draws the main model and the primary
+        options only."""
+        for fi in instances:
+            try:
+                opt = fi.DesignOption
+                if opt is None or opt.IsPrimary:
+                    continue
+                set_name = u""
+                try:
+                    par = opt.get_Parameter(DB.BuiltInParameter.OPTION_SET_ID)
+                    owner = self.doc.GetElement(par.AsElementId())
+                    set_name = name_of(owner)
+                except Exception:
+                    pass
+                label = (u"{}: {}".format(set_name, name_of(opt)) if set_name
+                         else name_of(opt))
+                return (u"This copy is in design option {}, which the preview "
+                        u"cannot show.".format(label))
+            except Exception:
+                continue
+        return None
+
+    def _show_all_filter(self):
+        """A phase filter that shows every phase status (demolished included),
+        found by what it does and not by its name, which is translated."""
+        statuses = (DB.ElementOnPhaseStatus.Future, DB.ElementOnPhaseStatus.Temporary,
+                    DB.ElementOnPhaseStatus.New, DB.ElementOnPhaseStatus.Existing,
+                    DB.ElementOnPhaseStatus.Demolished, DB.ElementOnPhaseStatus.Past)
+        for pf in DB.FilteredElementCollector(self.doc).OfClass(DB.PhaseFilter):
+            try:
+                if all(pf.GetPhaseStatusPresentation(st) != DB.PhaseStatusPresentation.DontShow
+                       for st in statuses):
+                    return pf.Id
+            except Exception:
+                pass
+        return None
+
+    def _reveal(self, view, instances):
+        """So the copy can be seen in a new 3D view: its workset visible, the
+        view in the phase the copy was created in, and a phase filter that shows
+        everything (a demolished copy is hidden by the default one). Returns
+        what had to change, for the log."""
+        changed = []
+        if self.doc.IsWorkshared:
+            seen = set()
+            for fi in instances:
+                try:
+                    wid = fi.WorksetId
+                    if id_val(wid) in seen:
+                        continue
+                    seen.add(id_val(wid))
+                    if view.GetWorksetVisibility(wid) != DB.WorksetVisibility.Visible:
+                        view.SetWorksetVisibility(wid, DB.WorksetVisibility.Visible)
+                        changed.append(u"workset")
+                except Exception:
+                    pass
+        try:
+            phase = instances[0].CreatedPhaseId
+            par = view.get_Parameter(DB.BuiltInParameter.VIEW_PHASE)
+            if (phase != DB.ElementId.InvalidElementId and par is not None
+                    and not par.IsReadOnly and par.AsElementId() != phase):
+                par.Set(phase)
+                changed.append(u"phase")
+        except Exception:
+            pass
+        try:
+            fid = self._show_all_filter()
+            par = view.get_Parameter(DB.BuiltInParameter.VIEW_PHASE_FILTER)
+            if (fid is not None and par is not None and not par.IsReadOnly
+                    and par.AsElementId() != fid):
+                par.Set(fid)
+                changed.append(u"phase filter")
+        except Exception:
+            pass
+        return changed
+
     def _unpaint(self, view):
         blank = DB.OverrideGraphicSettings()
         for eid in self.painted:
@@ -1282,8 +1365,12 @@ class Review(object):
         """Frame these instances with a tight section box and paint them
         orange, resetting the copy shown before, in one short transaction.
         Raises with a readable message when Revit will not."""
+        note = self._design_option_note(instances)
+        if note:
+            raise PreviewNote(note)
         view = self.ensure_view()
         mode = DB.TemporaryViewMode.TemporaryHideIsolate
+        changes = []
         t = DB.Transaction(self.doc, "Preview in-place copy")
         t.Start()
         try:
@@ -1301,6 +1388,7 @@ class Review(object):
                 pass
             if not self._prepared:
                 self._tidy_view(view)
+            changes = self._reveal(view, instances)
             self._unpaint(view)
             box = self._box_around(instances)
             if box is not None:
@@ -1320,6 +1408,7 @@ class Review(object):
                 t.RollBack()
             self.painted = []
             raise
+        return changes
 
     def _box_around(self, instances, pad=1.0):
         """The model-space box of these instances, padded on every side."""
