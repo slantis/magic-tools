@@ -3,7 +3,8 @@
   "group": "Actions",
   "tools": [
    "Rename Families",
-   "Replace In-Place"
+   "Replace In-Place",
+   "In-Place to Loadable"
   ]
  },
  {

@@ -1,0 +1,2 @@
+title: "In-Place\nto Loadable"
+tooltip: "Rebuilds a Model In-Place family as a loadable family (.rfa) and places it wherever the in-place one was. The API cannot open an in-place family, so the solids are read from the model and rebuilt as free-form geometry: the shape comes across, parameters, materials, voids and hosting do not. The model is modified but NOT saved."
