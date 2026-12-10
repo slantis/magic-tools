@@ -37,6 +37,7 @@ import usage
 
 import clr
 clr.AddReference("System.Windows.Forms")
+from System.Windows import Visibility
 from System.Windows.Forms import (FolderBrowserDialog, OpenFileDialog,
                                   DialogResult)
 
@@ -87,6 +88,66 @@ def _all_in_place():
             found[key] = (fam, [])
         found[key][1].append(fi)
     return found
+
+
+def _u(text):
+    """Text -> unicode, whatever bytes a Revit or Python error carried."""
+    if isinstance(text, bytes):
+        return text.decode('utf-8', 'replace')
+    return text
+
+
+def _err(exc):
+    """The message of an exception as safe unicode."""
+    try:
+        text = u'{}'.format(exc)
+    except Exception:
+        text = repr(exc)
+    return _u(text)
+
+
+class _Entry(object):
+    """One in-place family and the instance its geometry is read from."""
+
+    def __init__(self, family, instances, source=None):
+        self.family = family
+        self.instances = instances
+        self.source = source if source is not None else instances[0]
+        self.key = _eid(family.Id)
+        self.name = _name(family)
+        try:
+            self.category = family.FamilyCategory
+        except Exception:
+            self.category = None
+        try:
+            self.category_name = self.category.Name
+        except Exception:
+            self.category_name = u'No category'
+        self.box = _box(self.source)
+        self.n_solids = 0
+        self.meshes = 0
+        self.skip = u''          # why this family cannot be converted
+
+
+class _Unit(object):
+    """One loadable family to build, and every in-place family it replaces.
+
+    placements: [(entry, angle in radians, placement point)], the first being
+    the family the geometry is read from.
+    """
+
+    def __init__(self, rep):
+        self.rep = rep
+        self.placements = [(rep, 0.0, None)]
+        self.note = u''
+        self.name = u''
+
+    @property
+    def entries(self):
+        return [p[0] for p in self.placements]
+
+    def instance_count(self):
+        return sum(len(e.instances) for e in self.entries)
 
 
 def _selected_in_place():
@@ -263,7 +324,7 @@ _BODY = u'''
       </StackPanel>
     </Border>
 
-    <TextBlock Grid.Row="2" Style="{StaticResource SectionHead}" Text="NEW FAMILY NAME"/>
+    <TextBlock x:Name="hdrName" Grid.Row="2" Style="{StaticResource SectionHead}" Text="NEW FAMILY NAME"/>
     <TextBox x:Name="txtName" Grid.Row="3" Height="34" Margin="0,6,0,4"/>
     <TextBlock x:Name="lblNameMsg" Grid.Row="4" FontSize="11.5" Margin="0,0,0,14"
                TextWrapping="Wrap" Foreground="__STATUS_BAD__"/>
@@ -321,10 +382,31 @@ _FOOTER = u'''
 _BODY = _BODY.replace("__STATUS_BAD__", ui.STATUS_BAD)
 
 
-def _ask(family, instances, solid_count, mesh_count):
-    """Return (name, folder, template, keep_category, delete_source) or None."""
+def _free_name(base, taken):
+    """A family name not in `taken`: the base, else '<base> Loadable', else
+    '<base> Loadable 2', and so on."""
+    proposed = _sanitize(base)
+    if proposed in taken:
+        proposed = _sanitize(proposed + u' Loadable')
+        suffix = 2
+        while proposed in taken:
+            proposed = _sanitize(base + u' Loadable ' + str(suffix))
+            suffix += 1
+    return proposed
+
+
+def _ask(units, taken):
+    """Ask once for the whole batch.
+
+    Returns (name, folder, template, keep_category, delete_source) or None.
+    With one unit the family name is asked for; with several each family gets
+    its own generated name and `name` comes back None.
+    """
+    single = len(units) == 1
     win = ui.parse(TOOL,
-                   u"Rebuild the in-place geometry as a loadable family",
+                   u"Rebuild the in-place geometry as a loadable family"
+                   if single else
+                   u"Rebuild {} shapes as loadable families".format(len(units)),
                    _BODY, _FOOTER, width=580, height=620, context=doc.Title)
 
     lbl_family = win.FindName("lblFamily")
@@ -341,27 +423,28 @@ def _ask(family, instances, solid_count, mesh_count):
     btn_ok = win.FindName("btnOK")
     btn_cancel = win.FindName("btnCancel")
 
-    try:
-        cat_name = family.FamilyCategory.Name
-    except Exception:
-        cat_name = u'No category'
-
-    lbl_family.Text = _name(family)
-    lbl_detail.Text = u"{}   |   {} instance(s) in this model".format(
-        cat_name, len(instances))
-    lbl_count.Text = u"{} solid(s) will be rebuilt".format(solid_count)
-    if mesh_count:
-        lbl_count.Text += u"   |   {} mesh-only bit(s) cannot be".format(mesh_count)
-
-    taken = _family_names()
-    proposed = _sanitize(_name(family))
-    if proposed in taken:
-        proposed = _sanitize(proposed + u' Loadable')
-        suffix = 2
-        while proposed in taken:
-            proposed = _sanitize(_name(family) + u' Loadable ' + str(suffix))
-            suffix += 1
-    txt_name.Text = proposed
+    total_instances = sum(u.instance_count() for u in units)
+    if single:
+        rep = units[0].rep
+        lbl_family.Text = rep.name
+        lbl_detail.Text = u"{}   |   {} instance(s) in this model".format(
+            rep.category_name, total_instances)
+        lbl_count.Text = u"{} solid(s) will be rebuilt".format(rep.n_solids)
+        if rep.meshes:
+            lbl_count.Text += (u"   |   {} mesh-only bit(s) cannot be"
+                               .format(rep.meshes))
+        txt_name.Text = _free_name(rep.name, taken)
+    else:
+        n_fam = sum(len(u.entries) for u in units)
+        lbl_family.Text = u"{} loadable families will be built".format(len(units))
+        lbl_detail.Text = (u"From {} in-place families, {} instance(s) in this "
+                           u"model.\nEach family is named after its in-place "
+                           u"one; the report lists every name.".format(
+                               n_fam, total_instances))
+        lbl_count.Text = u"One .rfa per family, all in the same folder"
+        win.FindName("hdrName").Visibility = Visibility.Collapsed
+        txt_name.Visibility = Visibility.Collapsed
+        txt_name.Text = u"-"
     txt_folder.Text = _default_folder()
     txt_template.Text = _default_template()
     chk_category.IsChecked = True
@@ -376,15 +459,19 @@ def _ask(family, instances, solid_count, mesh_count):
         problem = u''
         if not name:
             problem = u"Give the family a name."
-        elif name != _sanitize(name):
+        elif name != _sanitize(name) and single:
             problem = u"That name has characters Revit will not accept."
-        elif name in taken:
+        elif name in taken and single:
             problem = u"A family called '{}' is already in this model.".format(name)
         elif not folder or not os.path.isdir(folder):
             problem = u"That folder does not exist."
         elif not template or not os.path.isfile(template):
             problem = u"Point at a family template (.rft) that exists."
-        lbl_msg.Text = problem
+        if single:
+            lbl_msg.Text = problem
+        else:
+            lbl_detail.Text = lbl_detail.Text.split(u"\n\n")[0] + (
+                u"\n\n" + problem if problem else u"")
         btn_ok.IsEnabled = not problem
 
     def on_folder(_s, _e):
@@ -409,7 +496,7 @@ def _ask(family, instances, solid_count, mesh_count):
         _validate()
 
     def on_ok(_s, _e):
-        state['result'] = ((txt_name.Text or u'').strip(),
+        state['result'] = ((txt_name.Text or u'').strip() if single else None,
                            (txt_folder.Text or u'').strip(),
                            (txt_template.Text or u'').strip(),
                            bool(chk_category.IsChecked),
@@ -425,8 +512,9 @@ def _ask(family, instances, solid_count, mesh_count):
     btn_cancel.Click += lambda s, e: win.Close()
 
     _validate()
-    txt_name.Focus()
-    txt_name.SelectAll()
+    if single:
+        txt_name.Focus()
+        txt_name.SelectAll()
     win.ShowDialog()
     return state['result']
 
@@ -513,8 +601,13 @@ def _find_family(name):
     return None
 
 
-def _replace(family, instances, source_box, new_family, delete_source):
-    """Place the loadable family where each in-place instance was."""
+def _replace(unit, new_family, delete_source):
+    """Place the loadable family where each in-place instance was.
+
+    Instances of a confirmed copy go at the point and angle worked out for
+    it; any further instance of the same in-place family goes at the
+    reference point of its own bounding box.
+    """
     counts = {'placed': 0, 'failed': 0, 'deleted': 0, 'family_purged': 0}
     warn = []
 
@@ -523,15 +616,21 @@ def _replace(family, instances, source_box, new_family, delete_source):
         raise Exception(u"The loaded family came in without a single type.")
     symbol = doc.GetElement(symbol_ids[0])
 
+    # (entry, instance, point, angle, bounding box matched the source's)
     targets = []
-    for fi in instances:
-        bbox = _box(fi)
-        if bbox is None:
-            counts['failed'] += 1
-            warn.append(u"Element {} has no bounding box - not replaced."
-                        .format(_eid(fi.Id)))
-            continue
-        targets.append((fi, _ref_point(bbox), _same_extents(bbox, source_box)))
+    for entry, angle, point in unit.placements:
+        for fi in entry.instances:
+            if point is not None and _eid(fi.Id) == _eid(entry.source.Id):
+                targets.append((entry, fi, point, angle, True))
+                continue
+            bbox = _box(fi)
+            if bbox is None:
+                counts['failed'] += 1
+                warn.append(u"Element {} has no bounding box - not replaced."
+                            .format(_eid(fi.Id)))
+                continue
+            targets.append((entry, fi, _ref_point(bbox), 0.0,
+                            _same_extents(bbox, entry.box)))
 
     t = DB.Transaction(doc, "Replace in-place with loadable family")
     t.Start()
@@ -540,13 +639,18 @@ def _replace(family, instances, source_box, new_family, delete_source):
             symbol.Activate()
             doc.Regenerate()
 
-        placed_ok = []
-        for fi, point, same in targets:
+        placed_ok = {}
+        for entry, fi, point, angle, same in targets:
             try:
-                doc.Create.NewFamilyInstance(
+                new_inst = doc.Create.NewFamilyInstance(
                     point, symbol, DB.Structure.StructuralType.NonStructural)
+                if abs(angle) > 1e-9:
+                    axis = DB.Line.CreateBound(
+                        point, DB.XYZ(point.X, point.Y, point.Z + 1.0))
+                    DB.ElementTransformUtils.RotateElement(
+                        doc, new_inst.Id, axis, angle)
                 counts['placed'] += 1
-                placed_ok.append(fi)
+                placed_ok.setdefault(entry.key, []).append(fi)
                 if not same:
                     warn.append(u"Element {} had a different bounding box - it "
                                 u"was probably rotated or mirrored, so check "
@@ -554,24 +658,27 @@ def _replace(family, instances, source_box, new_family, delete_source):
             except Exception as err:
                 counts['failed'] += 1
                 warn.append(u"Element {} could not be replaced: {}"
-                            .format(_eid(fi.Id), err))
+                            .format(_eid(fi.Id), _err(err)))
 
         if delete_source:
-            for fi in placed_ok:
-                try:
-                    doc.Delete(fi.Id)
-                    counts['deleted'] += 1
-                except Exception:
-                    warn.append(u"Element {} could not be deleted - the new "
-                                u"instance is sitting on top of it."
-                                .format(_eid(fi.Id)))
-            if counts['deleted'] == len(instances):
-                try:
-                    doc.Delete(family.Id)
-                    counts['family_purged'] = 1
-                except Exception:
-                    warn.append(u"The in-place family definition is still in "
-                                u"the model - purge it by hand.")
+            for entry in unit.entries:
+                deleted_here = 0
+                for fi in placed_ok.get(entry.key, []):
+                    try:
+                        doc.Delete(fi.Id)
+                        counts['deleted'] += 1
+                        deleted_here += 1
+                    except Exception:
+                        warn.append(u"Element {} could not be deleted - the new "
+                                    u"instance is sitting on top of it."
+                                    .format(_eid(fi.Id)))
+                if deleted_here == len(entry.instances):
+                    try:
+                        doc.Delete(entry.family.Id)
+                        counts['family_purged'] += 1
+                    except Exception:
+                        warn.append(u"The in-place family '{}' is still in the "
+                                    u"model - purge it by hand.".format(entry.name))
         t.Commit()
     except Exception:
         if t.HasStarted() and not t.HasEnded():
@@ -581,102 +688,44 @@ def _replace(family, instances, source_box, new_family, delete_source):
     return counts, warn
 
 
-# -- Run ---------------------------------------------------------------------
+def _convert_unit(unit, new_name, folder, template, keep_category, delete_source):
+    """Build, load and swap one loadable family. Never raises: a failure comes
+    back in the result so the next family can still run."""
+    rep = unit.rep
+    rfa_path = os.path.join(folder, new_name + u'.rfa')
+    res = {'unit': unit, 'name': new_name, 'path': rfa_path, 'ok': False,
+           'error': u'', 'trace': u'', 'made': 0, 'failed': 0, 'meshes': 0,
+           'notes': [], 'warnings': [],
+           'counts': {'placed': 0, 'failed': 0, 'deleted': 0,
+                      'family_purged': 0}}
 
-with usage.tool_run(__file__) as run:
+    solids, meshes = _collect_solids(rep.source)
+    res['meshes'] = meshes
+    if not solids:
+        res['error'] = (u"No solid geometry came back from '{}'. An in-place "
+                        u"family made only of lines, symbolic geometry or "
+                        u"meshes cannot be rebuilt as a loadable family."
+                        .format(rep.name))
+        if meshes:
+            res['error'] += (u" {} mesh-only piece(s) were found - meshes have "
+                             u"no free-form equivalent in the API.".format(meshes))
+        return res
+
     try:
-        if doc is None or doc.IsFamilyDocument:
-            ui.alert(u"Open the project that holds the in-place family and run the "
-                     u"tool from there.", title=TOOL)
-            script.exit()
+        made, failed, notes = _build_family(solids, _ref_point(rep.box), template,
+                                            rfa_path, rep.category, keep_category)
+    except Exception as err:
+        res['error'] = (u"The family could not be built, nothing was changed: {}"
+                        .format(_err(err)))
+        res['trace'] = _u(traceback.format_exc())
+        return res
+    res['made'], res['failed'], res['notes'] = made, failed, notes
 
-        if doc.IsReadOnly:
-            ui.alert(u"This model is read-only, so nothing can be written to it.",
-                     title=TOOL, context=doc.Title)
-            script.exit()
-
-
-        class _Choice(object):
-            """One in-place family, for the fallback picker."""
-
-            def __init__(self, fam, insts):
-                self.family = fam
-                self.instances = insts
-                try:
-                    cat = fam.FamilyCategory.Name
-                except Exception:
-                    cat = u'No category'
-                self.label = u"{}   -   {}   ({} instance(s))".format(
-                    _name(fam), cat, len(insts))
-
-
-        source = _selected_in_place()
-        if source is None:
-            catalogue = _all_in_place()
-            if not catalogue:
-                ui.alert(u"There is no Model In-Place family in this model.",
-                         title=TOOL, context=doc.Title)
-                script.exit()
-
-            choices = [_Choice(f, i) for f, i in catalogue.values()]
-            choices.sort(key=lambda c: c.label.lower())
-            picked = ui.pick_list(choices, title=TOOL,
-                                  subtitle=u"Nothing was selected - pick the in-place "
-                                           u"family to convert",
-                                  button_name=u"Continue", multiselect=False,
-                                  name_fn=lambda c: c.label, context=doc.Title)
-            if picked is None:
-                script.exit()
-            source = picked.instances[0]
-
-        family = source.Symbol.Family
-        instances = _all_in_place().get(_eid(family.Id), (family, [source]))[1]
-
-        source_box = _box(source)
-        if source_box is None:
-            ui.alert(u"The selected element has no bounding box, so there is no "
-                     u"reliable origin to build the family around.",
-                     title=TOOL, context=doc.Title)
-            script.exit()
-
-        solids, meshes = _collect_solids(source)
-        if not solids:
-            message = (u"No solid geometry came back from '{}'. An in-place family "
-                       u"made only of lines, symbolic geometry or meshes cannot be "
-                       u"rebuilt as a loadable family.".format(_name(family)))
-            if meshes:
-                message += (u"\n\n{} mesh-only piece(s) were found - meshes have no "
-                            u"free-form equivalent in the API.".format(meshes))
-            ui.alert(message, title=TOOL, width=520, context=doc.Title)
-            script.exit()
-
-        answer = _ask(family, instances, len(solids), meshes)
-        if not answer:
-            script.exit()
-
-        new_name, folder, template, keep_category, delete_source = answer
-        rfa_path = os.path.join(folder, new_name + u'.rfa')
-        origin = _ref_point(source_box)
-        try:
-            source_category = family.FamilyCategory
-        except Exception:
-            source_category = None
-
-        try:
-            made, failed, notes = _build_family(solids, origin, template, rfa_path,
-                                                source_category, keep_category)
-        except Exception:
-            run.error()
-            ui.show_report(traceback.format_exc(), title=TOOL,
-                           subtitle=u"Nothing was changed - the family was never built",
-                           summary=u"Failed", context=doc.Title)
-            script.exit()
-
-        # One undo step for the whole conversion: the load and the swap are
-        # two transactions inside this group.
-        group = DB.TransactionGroup(doc, "In-Place to Loadable")
-        group.Start()
-
+    # One undo step for the whole conversion: the load and the swap are
+    # two transactions inside this group.
+    group = DB.TransactionGroup(doc, "In-Place to Loadable")
+    group.Start()
+    try:
         # LoadFamily needs an open transaction. Without one it returns False
         # and raises nothing, so the .rfa was written and never came back into
         # the model (checked in Revit 2026: False outside a transaction, True
@@ -694,68 +743,269 @@ with usage.tool_run(__file__) as run:
         new_family = _find_family(new_name)
         if not loaded or new_family is None:
             group.RollBack()
-            run.error()
-            ui.alert(u"The family was written to\n{}\n\nbut Revit did not load it back "
-                     u"into the model. Load it by hand and place it yourself."
-                     .format(rfa_path), title=TOOL, width=520, context=doc.Title)
-            script.exit()
+            res['error'] = (u"The family was written to {} but Revit did not "
+                            u"load it back into the model. Load it by hand and "
+                            u"place it yourself.".format(rfa_path))
+            return res
 
         try:
-            counts, warnings = _replace(family, instances, source_box, new_family,
-                                        delete_source)
-            group.Assimilate()
-        except Exception:
+            res['counts'], res['warnings'] = _replace(unit, new_family,
+                                                      delete_source)
+            res['ok'] = True
+        except Exception as err:
             # The family stays loaded, as the report says; only the swap
             # rolled back.
-            group.Assimilate()
-            run.error()
-            ui.show_report(traceback.format_exc(), title=TOOL,
-                           subtitle=u"The .rfa was saved and loaded, but the swap "
-                                    u"rolled back",
-                           summary=u"Failed", context=doc.Title)
+            res['error'] = (u"The .rfa was saved and loaded, but the swap rolled "
+                            u"back: {}".format(_err(err)))
+            res['trace'] = _u(traceback.format_exc())
+        group.Assimilate()
+    except Exception as err:
+        if group.GetStatus() == DB.TransactionStatus.Started:
+            group.RollBack()
+        res['ok'] = False
+        res['error'] = u"Unexpected error: {}".format(_err(err))
+        res['trace'] = _u(traceback.format_exc())
+    return res
+
+
+# -- Report ------------------------------------------------------------------
+
+MAX_WARNINGS = 12
+
+
+def _unit_lines(res, multi):
+    unit = res['unit']
+    rep = unit.rep
+    counts = res['counts']
+    lines = []
+    if len(unit.entries) > 1:
+        lines.append(u"IN-PLACE   {} (+ {} identical in-place famil{})".format(
+            rep.name, len(unit.entries) - 1,
+            u"y" if len(unit.entries) == 2 else u"ies"))
+    else:
+        lines.append(u"IN-PLACE   {}".format(rep.name))
+    lines.append(u"LOADABLE   {}".format(res['name']))
+    if res['made'] or res['ok']:
+        lines.append(u"SAVED TO   {}".format(res['path']))
+    if res['error']:
+        lines.append(u"FAILED     {}".format(res['error']))
+        if res['trace'] and not multi:
+            lines.append(u"")
+            lines.extend(u"  " + l for l in res['trace'].splitlines())
+    lines.append(u"")
+    lines.append(u"GEOMETRY")
+    lines.append(u"  solids rebuilt as free-form         {}".format(res['made']))
+    lines.append(u"  solids left out                     {}".format(res['failed']))
+    lines.append(u"  mesh-only pieces skipped            {}".format(res['meshes']))
+    lines.append(u"")
+    lines.append(u"INSTANCES")
+    lines.append(u"  new family placed                   {}".format(counts['placed']))
+    lines.append(u"  could not be replaced               {}".format(counts['failed']))
+    lines.append(u"  in-place elements deleted           {}".format(counts['deleted']))
+    if len(unit.entries) > 1:
+        lines.append(u"  in-place families purged            {} of {}".format(
+            counts['family_purged'], len(unit.entries)))
+    else:
+        lines.append(u"  in-place family purged              {}".format(
+            u"yes" if counts['family_purged'] else u"no"))
+    if unit.note:
+        lines.append(u"")
+        lines.append(u"NOTE  " + unit.note)
+    if res['notes']:
+        lines.append(u"")
+        lines.append(u"NOTES ({})".format(len(res['notes'])))
+        for n in res['notes']:
+            lines.append(u"  - " + n)
+    if res['warnings']:
+        lines.append(u"")
+        lines.append(u"WARNINGS ({})".format(len(res['warnings'])))
+        for w in res['warnings'][:MAX_WARNINGS]:
+            lines.append(u"  - " + w)
+        if len(res['warnings']) > MAX_WARNINGS:
+            lines.append(u"  - ... and {} more".format(
+                len(res['warnings']) - MAX_WARNINGS))
+    return lines
+
+
+def _report(results, skipped, not_run):
+    """Show the one report at the end. results: _convert_unit results."""
+    multi = len(results) + len(not_run) > 1
+    lines = []
+    if multi:
+        lines.append(u"{} loadable famil{} requested".format(
+            len(results) + len(not_run),
+            u"y" if len(results) + len(not_run) == 1 else u"ies"))
+        lines.append(u"")
+    for i, res in enumerate(results):
+        if multi:
+            lines.append(u"=" * 64)
+            lines.append(u"SHAPE {} OF {}".format(i + 1, len(results) + len(not_run)))
+            lines.append(u"")
+        lines.extend(_unit_lines(res, multi))
+        lines.append(u"")
+    if not_run:
+        lines.append(u"STOPPED BEFORE THESE (cancelled)")
+        for unit in not_run:
+            lines.append(u"  - {}".format(unit.rep.name))
+        lines.append(u"")
+    if skipped:
+        lines.append(u"SKIPPED ({})".format(len(skipped)))
+        for entry in skipped:
+            lines.append(u"  - {}: {}".format(entry.name, entry.skip))
+        lines.append(u"")
+    lines.extend([
+        u"NOT CARRIED OVER",
+        u"  Parameters, dimensions, per-face materials, voids that were cutting",
+        u"  other elements, and any host relationship. The new family is solid",
+        u"  geometry only - the API cannot open an in-place family to get more.",
+        u"",
+        u"The model was modified but NOT saved.",
+    ])
+
+    placed = sum(r['counts']['placed'] for r in results)
+    made = sum(r['made'] for r in results)
+    built = sum(1 for r in results if r['ok'])
+    bad = sum(1 for r in results if not r['ok'])
+    warn_n = sum(len(r['warnings']) + len(r['notes']) for r in results)
+    if multi:
+        summary = (u"{} built   |   {} placed   |   {} failed   |   {} skipped"
+                   .format(built, placed, bad, len(skipped)))
+        subtitle = u"Done - review before saving"
+    elif results and results[0]['ok']:
+        summary = u"{} placed   |   {} solid(s)   |   {} warning(s)".format(
+            placed, made, warn_n)
+        subtitle = u"Done - review before saving"
+    else:
+        summary = u"Failed"
+        subtitle = u"Nothing was converted"
+    ui.show_report(u"\n".join(lines), title=TOOL, subtitle=subtitle,
+                   summary=summary, width=700, context=doc.Title)
+
+
+# -- Run ---------------------------------------------------------------------
+
+def _progress_title(text):
+    """pyRevit only takes a byte str as a progress title, and formats it, so
+    braces from the model are escaped."""
+    safe = text.replace(u"{", u"{{").replace(u"}", u"}}")
+    return safe.encode('ascii', 'replace')
+
+
+def _sign(entry):
+    """Read the geometry of one family: how many solids, and whether it can
+    be converted at all."""
+    if entry.box is None:
+        entry.skip = u"no bounding box, so there is no reliable origin"
+        return
+    solids, meshes = _collect_solids(entry.source)
+    entry.meshes = meshes
+    entry.n_solids = len(solids)
+    if not solids:
+        entry.skip = u"no solid geometry (lines, symbolic or mesh-only)"
+
+
+def _label(entry):
+    text = u"{}   -   {}".format(entry.name, entry.category_name)
+    if len(entry.instances) > 1:
+        text += u"   ({} instances)".format(len(entry.instances))
+    if entry.skip:
+        text += u"   [{}]".format(entry.skip)
+    return text
+
+
+with usage.tool_run(__file__) as run:
+    try:
+        if doc is None or doc.IsFamilyDocument:
+            ui.alert(u"Open the project that holds the in-place family and run the "
+                     u"tool from there.", title=TOOL)
             script.exit()
 
-        lines = [
-            u"IN-PLACE   {}".format(_name(family)),
-            u"LOADABLE   {}".format(new_name),
-            u"SAVED TO   {}".format(rfa_path),
-            u"",
-            u"GEOMETRY",
-            u"  solids rebuilt as free-form         {}".format(made),
-            u"  solids left out                     {}".format(failed),
-            u"  mesh-only pieces skipped            {}".format(meshes),
-            u"",
-            u"INSTANCES",
-            u"  new family placed                   {}".format(counts['placed']),
-            u"  could not be replaced               {}".format(counts['failed']),
-            u"  in-place elements deleted           {}".format(counts['deleted']),
-            u"  in-place family purged              {}".format(
-                u"yes" if counts['family_purged'] else u"no"),
-            u"",
-            u"NOT CARRIED OVER",
-            u"  Parameters, dimensions, per-face materials, voids that were cutting",
-            u"  other elements, and any host relationship. The new family is solid",
-            u"  geometry only - the API cannot open an in-place family to get more.",
-        ]
-        if notes:
-            lines.append(u"")
-            lines.append(u"NOTES ({})".format(len(notes)))
-            for n in notes:
-                lines.append(u"  - " + n)
-        if warnings:
-            lines.append(u"")
-            lines.append(u"WARNINGS ({})".format(len(warnings)))
-            for w in warnings:
-                lines.append(u"  - " + w)
-        lines.append(u"")
-        lines.append(u"The model was modified but NOT saved.")
+        if doc.IsReadOnly:
+            ui.alert(u"This model is read-only, so nothing can be written to it.",
+                     title=TOOL, context=doc.Title)
+            script.exit()
 
-        summary = u"{} placed   |   {} solid(s)   |   {} warning(s)".format(
-            counts['placed'], made, len(warnings) + len(notes))
+        source = _selected_in_place()
+        if source is None:
+            catalogue = _all_in_place()
+            if not catalogue:
+                ui.alert(u"There is no Model In-Place family in this model.",
+                         title=TOOL, context=doc.Title)
+                script.exit()
 
-        ui.show_report(u"\n".join(lines), title=TOOL,
-                       subtitle=u"Done - review before saving",
-                       summary=summary, width=700, context=doc.Title)
+            entries = [_Entry(f, i) for f, i in catalogue.values()]
+            entries.sort(key=lambda e: (e.category_name.lower(), e.name.lower()))
+            with ui.ProgressBar(title=_progress_title(u"Reading geometry"),
+                                cancellable=False) as pb:
+                for i, entry in enumerate(entries):
+                    pb.update_progress(i, len(entries))
+                    _sign(entry)
+                pb.update_progress(len(entries), len(entries))
+            picked = ui.pick_list(entries, title=TOOL,
+                                  subtitle=u"Nothing was selected - tick the "
+                                           u"in-place families to convert",
+                                  button_name=u"Continue", multiselect=True,
+                                  width=640, height=560,
+                                  name_fn=_label, context=doc.Title)
+            if not picked:
+                script.exit()
+        else:
+            family = source.Symbol.Family
+            instances = _all_in_place().get(_eid(family.Id), (family, [source]))[1]
+            entry = _Entry(family, instances, source)
+            _sign(entry)
+            picked = [entry]
+
+        skipped = [e for e in picked if e.skip]
+        todo = [e for e in picked if not e.skip]
+        if not todo:
+            if len(picked) == 1:
+                message = (u"Nothing can be rebuilt from '{}': {}. An in-place "
+                           u"family made only of lines, symbolic geometry or "
+                           u"meshes cannot become a loadable family."
+                           .format(picked[0].name, picked[0].skip))
+            else:
+                message = (u"None of the ticked families has geometry that can "
+                           u"be rebuilt.")
+            ui.alert(message, title=TOOL, width=520, context=doc.Title)
+            script.exit()
+
+        units = [_Unit(e) for e in todo]
+        taken = _family_names()
+        answer = _ask(units, taken)
+        if not answer:
+            script.exit()
+        single_name, folder, template, keep_category, delete_source = answer
+
+        for unit in units:
+            if single_name is not None:
+                unit.name = single_name
+            else:
+                unit.name = _free_name(unit.rep.name, taken)
+            taken.add(unit.name)
+
+        results = []
+        not_run = []
+        if len(units) == 1:
+            results.append(_convert_unit(units[0], units[0].name, folder,
+                                         template, keep_category, delete_source))
+        else:
+            with ui.ProgressBar(title=_progress_title(u"Converting"),
+                                cancellable=True) as pb:
+                for i, unit in enumerate(units):
+                    if pb.cancelled:
+                        not_run = units[i:]
+                        break
+                    pb.title = _progress_title(
+                        u"{}/{} - {}".format(i + 1, len(units), unit.rep.name))
+                    pb.update_progress(i, len(units))
+                    results.append(_convert_unit(unit, unit.name, folder, template,
+                                                keep_category, delete_source))
+                pb.update_progress(len(units), len(units))
+
+        if any(not r['ok'] for r in results):
+            run.error()
+        _report(results, skipped, not_run)
     except Exception:
         run.error()
         traceback.print_exc()
