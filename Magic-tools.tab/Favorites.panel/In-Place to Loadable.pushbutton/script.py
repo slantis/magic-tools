@@ -153,16 +153,17 @@ class _Unit(object):
 
 
 def _selected_in_place():
-    """The in-place instance the user had selected, or None."""
+    """The in-place instances the user had selected, in selection order."""
     try:
         ids = list(uidoc.Selection.GetElementIds())
     except Exception:
         ids = []
+    found = []
     for i in ids:
         el = doc.GetElement(i)
         if isinstance(el, DB.FamilyInstance) and _is_in_place(el):
-            return el
-    return None
+            found.append(el)
+    return found
 
 
 def _family_names():
@@ -532,8 +533,17 @@ _PICK_BODY = u'''
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
-    <TextBox x:Name="txtFilter" Grid.Row="0" Height="34" Margin="0,0,0,12"
-             ToolTip="Type to filter the list"/>
+    <Grid Grid.Row="0" Margin="0,0,0,12">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="230"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+      <ComboBox x:Name="cboCategory" Grid.Column="0" Height="34"
+                VerticalContentAlignment="Center" Margin="0,0,8,0"
+                ToolTip="Show one category only"/>
+      <TextBox x:Name="txtFilter" Grid.Column="1" Height="34"
+               ToolTip="Type to filter the list"/>
+    </Grid>
     <Border Grid.Row="1" CornerRadius="8" Background="#FFFFFF"
             BorderBrush="#ECE9E4" BorderThickness="1" ClipToBounds="True">
       <DataGrid x:Name="grid" AutoGenerateColumns="False"
@@ -602,6 +612,7 @@ def _pick_entries(entries, memory, subtitle):
                    height=580, context=doc.Title)
     grid = win.FindName("grid")
     txt_filter = win.FindName("txtFilter")
+    cbo_category = win.FindName("cboCategory")
     lbl_count = win.FindName("lblCount")
     btn_show = win.FindName("btnShow")
     btn_all = win.FindName("btnAll")
@@ -614,9 +625,22 @@ def _pick_entries(entries, memory, subtitle):
     state = {'result': None, 'visible': rows}
     txt_filter.Text = memory.get('search', u'')
 
+    # The categories present, with their counts, first one being "all".
+    counts = {}
+    for e in entries:
+        counts[e.category_name] = counts.get(e.category_name, 0) + 1
+    names = sorted(counts, key=lambda n: n.lower())
+    categories = [None] + names
+    cbo_category.Items.Add(u"All categories ({})".format(len(entries)))
+    for n in names:
+        cbo_category.Items.Add(u"{} ({})".format(n, counts[n]))
+    cbo_category.SelectedIndex = (categories.index(memory.get('category'))
+                                  if memory.get('category') in categories else 0)
+
     def _save_memory():
         memory['ticked'] = set(r.entry.key for r in rows if r.Checked)
         memory['search'] = txt_filter.Text or u''
+        memory['category'] = categories[max(cbo_category.SelectedIndex, 0)]
 
     def _update_count():
         ticked = sum(1 for r in rows if r.Checked)
@@ -628,7 +652,10 @@ def _pick_entries(entries, memory, subtitle):
 
     def _refresh():
         q = (txt_filter.Text or u'').strip().lower()
-        state['visible'] = [r for r in rows if not q or q in r.Name.lower()]
+        cat = categories[max(cbo_category.SelectedIndex, 0)]
+        state['visible'] = [r for r in rows
+                            if (cat is None or r.entry.category_name == cat)
+                            and (not q or q in r.Name.lower())]
         col = ObservableCollection[object]()
         for r in state['visible']:
             col.Add(r)
@@ -666,6 +693,7 @@ def _pick_entries(entries, memory, subtitle):
         win.Close()
 
     txt_filter.TextChanged += lambda s, e: _refresh()
+    cbo_category.SelectionChanged += lambda s, e: _refresh()
     btn_all.Click += on_all
     btn_show.Click += on_show
     btn_ok.Click += on_ok
@@ -1099,8 +1127,8 @@ with usage.tool_run(__file__) as run:
                      title=TOOL, context=doc.Title)
             script.exit()
 
-        source = _selected_in_place()
-        if source is None:
+        selected = _selected_in_place()
+        if not selected:
             catalogue = _all_in_place()
             if not catalogue:
                 ui.alert(u"There is no Model In-Place family in this model.",
@@ -1118,7 +1146,7 @@ with usage.tool_run(__file__) as run:
             # The list is a modal window, so Revit cannot navigate while it is
             # open: "Show in model" closes it, shows, and opens it again with
             # the same ticks and search.
-            memory = {'ticked': set(), 'search': u''}
+            memory = {'ticked': set(), 'search': u'', 'category': None}
             picked = None
             while True:
                 answer = _pick_entries(entries, memory,
@@ -1138,11 +1166,22 @@ with usage.tool_run(__file__) as run:
             if not picked:
                 script.exit()
         else:
-            family = source.Symbol.Family
-            instances = _all_in_place().get(_eid(family.Id), (family, [source]))[1]
-            entry = _Entry(family, instances, source)
-            _sign(entry)
-            picked = [entry]
+            # Something in-place was selected: skip the list and convert the
+            # families of the selected instances, one or several.
+            catalogue = _all_in_place()
+            picked = []
+            seen = {}
+            for fi in selected:
+                family = fi.Symbol.Family
+                key = _eid(family.Id)
+                if key in seen:
+                    continue
+                instances = catalogue.get(key, (family, [fi]))[1]
+                entry = _Entry(family, instances, fi)
+                seen[key] = entry
+                picked.append(entry)
+            for entry in picked:
+                _sign(entry)
 
         skipped = [e for e in picked if e.skip]
         todo = [e for e in picked if not e.skip]
