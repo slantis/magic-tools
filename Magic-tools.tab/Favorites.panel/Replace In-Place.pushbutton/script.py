@@ -31,7 +31,9 @@ clr.AddReference("System.Windows.Forms")
 from System.Collections.Generic import List
 from System.Collections.ObjectModel import ObservableCollection
 from System.ComponentModel import INotifyPropertyChanged, PropertyChangedEventArgs
+from System import TimeSpan
 from System.Windows import FontWeights, RoutedEventHandler, Thickness, Visibility
+from System.Windows.Threading import DispatcherTimer
 from System.Windows.Controls import CheckBox, DataGridEditingUnit, DataGridRow
 from System.Windows.Media import VisualTreeHelper
 from System.Windows.Forms import (FolderBrowserDialog, OpenFileDialog,
@@ -194,6 +196,7 @@ _PICK_BODY = u'''
       <Grid.RowDefinitions>
         <RowDefinition Height="*"/>
         <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
       </Grid.RowDefinitions>
       <Border Grid.Row="0" CornerRadius="8" Background="__CARD_BG__"
               BorderBrush="__CARD_BD__" BorderThickness="1" ClipToBounds="True">
@@ -219,6 +222,9 @@ _PICK_BODY = u'''
         <Button x:Name="btnNext" Grid.Column="2" Content="&gt;" Width="36"
                 Style="{StaticResource BtnGhost}" ToolTip="Next copy of this shape"/>
       </Grid>
+      <Button x:Name="btnSelect" Grid.Row="2" Content="Select in model" Margin="0,8,0,0"
+              Style="{StaticResource BtnGhost}" IsEnabled="False"
+              ToolTip="Selects the highlighted copy in Revit, or every copy of the highlighted shape. The view does not change."/>
     </Grid>
   </Grid>
 '''.replace("__CARD_BG__", ui.CARD_BG).replace("__CARD_BD__", ui.CARD_BD)    .replace("__DIM__", ui.TEXT_DIM).replace("__MUTED__", ui.TEXT_MUTED)
@@ -521,6 +527,7 @@ def _open_window(units):
     lbl_step = win.FindName("lblStep")
     btn_prev = win.FindName("btnPrev")
     btn_next = win.FindName("btnNext")
+    btn_select = win.FindName("btnSelect")
 
     review = inplace.Review(doc)
     memory = {'ticked': set(), 'expanded': set(), 'shown': {}}
@@ -528,8 +535,8 @@ def _open_window(units):
     state = {'go': None, 'roots': [], 'col': None, 'rebuilding': False,
              'sel_key': None, 'cur': None, 'want': None, 'shown': None,
              'closed': False, 'pc': None, 'sel_ids': None,
-             't_req': None, 'attempted': None, 'queued': 0.0, 'idling': False,
-             'uiapp': HOST_APP.uiapp}
+             't_req': None, 'attempted': None, 't_raise': 0.0, 'idling': False,
+             'uiapp': HOST_APP.uiapp, 'targets': []}
     total_shapes = len(units)
     total_fams = sum(len(u.placements) for u in units)
 
@@ -712,29 +719,31 @@ def _open_window(units):
         return u"previewed"
 
     def _event_job(uiapp):
-        state['queued'] = 0.0
         _preview_job(uiapp, u"event")
 
     def _on_idle(sender, args):
-        """Idling while a copy is wanted and not yet shown. An ExternalEvent
-        waited up to 30 s for Revit to reach idle with the focus in this window;
-        here SetRaiseWithoutDelay keeps Idling coming, and the preview runs in
-        its first callback. Unsubscribes as soon as there is nothing left to
-        show, so an idle Revit pays nothing. No prints in here."""
+        """Idling, subscribed ONCE from the click (a valid API context: from a
+        WPF handler Revit refuses the subscription) and kept for the life of
+        the window. Cheap when nothing is pending. While a copy is wanted and
+        not yet shown it asks Revit to keep the event coming
+        (SetRaiseWithoutDelay) and previews in the first callback, which is
+        what an ExternalEvent could not do with the focus in this window. No
+        prints in here."""
+        if state['closed']:
+            _idle_off()
+            return
+        entry = state['want']
+        if (entry is None or entry is state['shown']
+                or entry is state['attempted']):
+            return
         try:
             args.SetRaiseWithoutDelay()
         except Exception:
             pass
-        entry = state['want']
-        if (state['closed'] or entry is None or entry is state['shown']
-                or entry is state['attempted']):
-            _idle_off()
-            return
         _preview_job(sender, u"idling")
 
     def _idle_on():
-        if state['idling']:
-            return
+        """From the click context, before the window shows."""
         try:
             state['uiapp'].Idling += _on_idle
             state['idling'] = True
@@ -742,6 +751,7 @@ def _open_window(units):
             _log(u"could not subscribe to Idling: {}".format(inplace.err_text(err)))
 
     def _idle_off():
+        """From an API context (the close job, or the Idling callback itself)."""
         if not state['idling']:
             return
         state['idling'] = False
@@ -750,22 +760,39 @@ def _open_window(units):
         except Exception:
             pass
 
+    def _raise():
+        state['t_raise'] = time.time()
+        try:
+            modeless.run(_event_job, doc=None, title=TOOL)
+        except Exception as err:
+            _log(u"preview request failed: {}".format(inplace.err_text(err)))
+
     def _request():
-        """Ask for a preview of the latest wanted copy. Two ways to get it run,
-        both reading `want` when they run (a burst collapses to its last
-        selection): the Idling subscription above, and one coalesced
-        ExternalEvent as a fallback."""
+        """A copy is wanted. Idling picks it up; the ExternalEvent is raised as
+        well, and again by the timer below when nothing has served it."""
         state['t_req'] = time.time()
         state['attempted'] = None
-        _idle_on()
-        try:
-            # one pending event at most; a stale one (5 s) is requeued
-            if not state['queued'] or time.time() - state['queued'] > 5:
-                state['queued'] = time.time()
-                modeless.run(_event_job, doc=None, title=TOOL)
-        except Exception as err:
-            state['queued'] = 0.0
-            _log(u"preview request failed: {}".format(inplace.err_text(err)))
+        _raise()
+
+    def _tick(_s, _e):
+        """Every 400 ms: a request still unserved after a second is raised
+        again (some requests never produced a job)."""
+        if state['closed']:
+            timer.Stop()
+            return
+        entry = state['want']
+        if (entry is None or entry is state['shown']
+                or entry is state['attempted']):
+            return
+        now = time.time()
+        if now - state['t_req'] > 1.0 and now - state['t_raise'] > 1.0:
+            _log(u"unserved for {} ms: raising again".format(
+                int((now - state['t_req']) * 1000)))
+            _raise()
+
+    timer = DispatcherTimer()
+    timer.Interval = TimeSpan.FromMilliseconds(400)
+    timer.Tick += _tick
 
     def _sync_selection():
         try:
@@ -779,6 +806,8 @@ def _open_window(units):
         node = grid.SelectedItem
         state['sel_key'] = node.key if node is not None else None
         state['cur'] = None
+        state['targets'] = []
+        btn_select.IsEnabled = False
         if node is None or node.kind == 'cat':
             state['want'] = None
             _pane(u"Pick a shape to preview it")
@@ -802,6 +831,14 @@ def _open_window(units):
             label = u"{} {} {} of {}".format(entry.name, DOT, idx + 1, len(entries))
             state['cur'] = (unit, len(entries))
         lbl_step.Text = label
+        if node.is_leaf():
+            state['targets'] = [node.entry]
+        else:
+            state['targets'] = [p[0] for p in unit.placements]
+        btn_select.IsEnabled = True
+        btn_select.Content = (u"Select in model" if node.is_leaf() else
+                              u"Select all {} copies in model".format(
+                                  len(state['targets'])))
         arrows = Visibility.Visible if steppable else Visibility.Collapsed
         btn_prev.Visibility = arrows
         btn_next.Visibility = arrows
@@ -897,6 +934,24 @@ def _open_window(units):
 
     # -- the ways out -------------------------------------------------------
 
+    def on_select_model(_s, _e):
+        entries = list(state['targets'])
+        if not entries:
+            return
+
+        def job(uiapp):
+            if not _active(uiapp):
+                return
+            ids = List[DB.ElementId]()
+            for entry in entries:
+                for fi in entry.instances:
+                    if inplace.alive(doc, fi):
+                        ids.Add(fi.Id)
+            uiapp.ActiveUIDocument.Selection.SetElementIds(ids)
+            state['sel_ids'] = None      # the person asked for it: closing keeps it
+            _log(u"select in model: {} element(s)".format(ids.Count))
+        modeless.run(job, doc=None, title=TOOL)
+
     def on_ok(_s, _e):
         picked = []
         for unit in units:
@@ -954,6 +1009,8 @@ def _open_window(units):
     def _after_close(uiapp):
         """Once the window is gone: take the preview out of the model, then,
         if Continue was pressed, run the replacement."""
+        _idle_off()
+        _log(u"close job: start")
         if _active(uiapp):
             _unselect(uiapp)
         try:
@@ -968,13 +1025,15 @@ def _open_window(units):
             ui.alert(u"Switch back to the model the list was opened in and run "
                      u"the tool again.", title=TOOL)
             return
+        _log(u"close job: cleaned, running the replacement")
         _run_chosen(picked)
+        _log(u"close job: replacement finished")
 
     def on_closed(_s, _e):
         # The X, Cancel, Continue and Paste IDs all end here; only the last two
         # leave a `go` behind, so the X is a Cancel.
         state['closed'] = True
-        _idle_off()
+        timer.Stop()
         _dispose_pc()          # before the view goes
         modeless.run(_after_close, doc=None, title=TOOL)
 
@@ -984,6 +1043,7 @@ def _open_window(units):
     btn_ok.Click += on_ok
     btn_cancel.Click += lambda s, e: win.Close()
     btn_prev.Click += lambda s, e: _step(-1)
+    btn_select.Click += on_select_model
     btn_next.Click += lambda s, e: _step(1)
     grid.AddHandler(CheckBox.ClickEvent, RoutedEventHandler(on_check), True)
     grid.PreviewMouseLeftButtonDown += on_mouse_down
@@ -992,6 +1052,8 @@ def _open_window(units):
     _rebuild()
     _sync_selection()
     txt_filter.Focus()
+    _idle_on()
+    timer.Start()
     modeless.show(win, KEY, doc=doc, on_closed=on_closed)
 
 
@@ -1619,6 +1681,8 @@ def _run_chosen(picked):
     context of its ExternalEvent: re-check that every copy is still there, then
     convert and report."""
     units, lost = _revalidate(picked)
+    _log(u"replacement: {} shape(s) after the re-check, {} left out".format(
+        len(units), len(lost)))
     if lost:
         ui.alert(u"Left out, they are no longer in the model: {}.".format(
             u"; ".join(lost[:8]) + (u"; ..." if len(lost) > 8 else u"")),
@@ -1626,6 +1690,8 @@ def _run_chosen(picked):
     if not units:
         return
     outcome = _convert(units)
+    _log(u"replacement: converted, outcome {}".format(
+        outcome[0] if outcome is not None else None))
     if outcome is not None:
         _report(*outcome[1])
 

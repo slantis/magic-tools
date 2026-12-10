@@ -439,7 +439,12 @@ class Working(object):
                 now = time.time()
                 if now - self._t_last_pump > 0.05:
                     self._t_last_pump = now
-                    self.win.Dispatcher.Invoke(DispatcherPriority.Background, Action(lambda: None))
+                    # Render, not Background: a Background Invoke waits for every
+                    # queued Background operation of Revit's own thread, and inside an
+                    # ExternalEvent or Idling callback that wait never ended (Replace
+                    # In-Place hung Revit on Continue, 2026-12-10). Render still lets
+                    # the panel paint.
+                    self.win.Dispatcher.Invoke(DispatcherPriority.Render, Action(lambda: None))
             except Exception:
                 self._drop()
 
@@ -526,7 +531,7 @@ class Working(object):
             self.view, self.win = self._make()
             self.win.Show()
             self.mode = 'host'
-            self.win.Dispatcher.Invoke(DispatcherPriority.Background, Action(lambda: None))
+            self.win.Dispatcher.Invoke(DispatcherPriority.Render, Action(lambda: None))
         except Exception:
             self._drop()
         return self
