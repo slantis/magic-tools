@@ -443,6 +443,15 @@ def _chevron_hit(src):
     return None
 
 
+def _log(text):
+    """One line in the modeless log (%APPDATA%\\pyRevit\\_magictools_modeless.log),
+    the same place the ExternalEvent plumbing writes to."""
+    try:
+        modeless._trace(u"[Replace In-Place] " + text)
+    except Exception:
+        pass
+
+
 def _active(uiapp):
     """True while the model this window was built for is the active one."""
     try:
@@ -492,7 +501,7 @@ def _open_window(units):
     the job to an ExternalEvent (a click handler of a modeless window has no
     valid API context): the preview update is one short transaction ("Preview
     in-place copy"); when the window closes, one job takes the preview view and
-    isolate away and, if Continue was pressed, runs the replacement.
+    preview paint and view away and, if Continue was pressed, runs the replacement.
     """
     win = ui.parse(TOOL, u"Nothing was selected - tick the shapes or copies to "
                    u"replace", _PICK_BODY, _PICK_FOOTER, width=1120, height=640,
@@ -516,7 +525,7 @@ def _open_window(units):
     ticked = memory['ticked']
     state = {'go': None, 'roots': [], 'col': None, 'rebuilding': False,
              'sel_key': None, 'cur': None, 'want': None, 'shown': None,
-             'pending': False, 'closed': False, 'pc': None, 'broken': False}
+             'closed': False, 'pc': None}
     total_shapes = len(units)
     total_fams = sum(len(u.placements) for u in units)
 
@@ -588,57 +597,97 @@ def _open_window(units):
         pc = PreviewControl(doc, review.view.Id)
         pv_host.Child = pc
         state['pc'] = pc
+        _zoom(pc)
+        # The view of a PreviewControl may only exist once it is loaded.
+        try:
+            pc.Loaded += lambda s, e: _zoom(pc)
+        except Exception:
+            pass
+
+    def _zoom(pc):
+        """Zoom the preview to the copy, when this Revit's PreviewControl has
+        a UIView to do it with (not every version does)."""
+        try:
+            uiview = getattr(pc, 'UIView', None)
+            if uiview is not None:
+                uiview.ZoomToFit()
+        except Exception:
+            pass
 
     def _preview_job(uiapp):
-        """Runs in a valid API context (ExternalEvent): frame and isolate the
-        wanted copy in one short transaction, then mount the preview."""
-        state['pending'] = False
+        """Runs in a valid API context (ExternalEvent): frame and paint the
+        LATEST wanted copy in one short transaction, then mount the preview.
+        Always leaves one line in the modeless log."""
         entry = state['want']
-        if state['closed'] or entry is None or state['broken']:
-            return
-        if entry is state['shown'] and state['pc'] is not None:
-            return
-        if not _active(uiapp):
-            _pane(u"Switch back to this model to preview.")
-            return
-        live = [fi for fi in entry.instances if inplace.alive(doc, fi)]
-        if not live:
-            state['shown'] = None
-            _pane(u"This copy is no longer in the model.")
-            return
-        if PreviewControl is None:
-            state['broken'] = True
-            _pane(u"The 3D preview is not available in this version of Revit. "
-                  u"The list works as usual.")
-            return
+        outcome = u"?"
         try:
-            review.show(live)
+            if state['closed'] or entry is None:
+                outcome = u"skipped: closed or nothing wanted"
+            elif entry is state['shown'] and state['pc'] is not None:
+                outcome = u"skipped: already shown"
+            elif not _active(uiapp):
+                outcome = u"another model is active"
+                _pane(u"Switch back to this model to preview.")
+            else:
+                live = [fi for fi in entry.instances if inplace.alive(doc, fi)]
+                if not live:
+                    state['shown'] = None
+                    outcome = u"copy gone"
+                    _pane(u"This copy is no longer in the model.")
+                elif PreviewControl is None:
+                    outcome = u"no PreviewControl in this Revit"
+                    _pane(u"The 3D preview is not available in this version of "
+                          u"Revit. The list works as usual.")
+                else:
+                    try:
+                        review.show(live)
+                    except Exception as err:
+                        state['shown'] = None
+                        outcome = u"show failed: {}".format(inplace.err_text(err))
+                        _pane(u"The preview could not be prepared: {}".format(
+                            inplace.err_text(err)))
+                    else:
+                        try:
+                            _mount()
+                        except Exception as err:
+                            state['shown'] = None
+                            _dispose_pc()
+                            outcome = u"mount failed: {}".format(inplace.err_text(err))
+                            _pane(u"The 3D preview could not be created: {}"
+                                  .format(inplace.err_text(err)))
+                        else:
+                            state['shown'] = entry
+                            outcome = u"previewed"
+                            _pane(None)
+                            if state['want'] is entry:
+                                pv_step.Visibility = Visibility.Visible
         except Exception as err:
-            state['shown'] = None
-            _pane(u"The preview could not be prepared: {}".format(
-                inplace.err_text(err)))
-            return
-        try:
-            _mount()
-        except Exception as err:
-            state['broken'] = True
-            state['shown'] = None
-            _dispose_pc()
-            _pane(u"The 3D preview could not be created here: {}. The list "
-                  u"works as usual.".format(inplace.err_text(err)))
-            return
-        state['shown'] = entry
-        _pane(None)
-        if state['want'] is entry:
-            pv_step.Visibility = Visibility.Visible
+            outcome = u"job raised: {}".format(inplace.err_text(err))
+            traceback.print_exc()
+        finally:
+            shown = state['shown']
+            _log(u"preview job: wanted={} shown={} -> {}".format(
+                entry.name if entry is not None else None,
+                shown.name if shown is not None else None, outcome))
 
     def _request():
-        if state['pending']:
-            return
-        state['pending'] = True
-        modeless.run(_preview_job, doc=None, title=TOOL)
+        """Ask for a preview of the latest wanted copy. Every request queues a
+        job: the job reads `want` when it runs, so a burst of selections
+        collapses to the last one and nothing can be left waiting on a flag."""
+        try:
+            modeless.run(_preview_job, doc=None, title=TOOL)
+        except Exception as err:
+            _log(u"preview request failed: {}".format(inplace.err_text(err)))
+            traceback.print_exc()
 
     def _sync_selection():
+        try:
+            _sync_selection_inner()
+        except Exception as err:
+            _log(u"sync raised: {}".format(inplace.err_text(err)))
+            traceback.print_exc()
+
+    def _sync_selection_inner():
         """Point the preview at what the tree highlights."""
         node = grid.SelectedItem
         state['sel_key'] = node.key if node is not None else None
@@ -646,10 +695,12 @@ def _open_window(units):
         if node is None or node.kind == 'cat':
             state['want'] = None
             _pane(u"Pick a shape to preview it")
+            _log(u"select: nothing to preview (category or none)")
             return
         if node.unit.skip:
             state['want'] = None
             _pane(u"Nothing to preview: this one has no solid geometry.")
+            _log(u"select: no geometry")
             return
         unit = node.unit
         steppable = False
@@ -671,11 +722,13 @@ def _open_window(units):
         if entry is state['shown'] and state['pc'] is not None:
             _pane(None)
             pv_step.Visibility = Visibility.Visible
+            _log(u"select: {} (already shown)".format(entry.name))
             return
         if state['pc'] is None:
             _pane(u"Loading the preview...")
         else:
             pv_step.Visibility = Visibility.Visible
+        _log(u"select: {} -> request".format(entry.name))
         _request()
 
     def _step(delta):

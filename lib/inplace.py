@@ -23,7 +23,6 @@ import traceback
 
 from pyrevit import DB
 
-from System.Collections.Generic import List
 
 REVIEW_VIEW = u"Replace In-Place"
 
@@ -1128,22 +1127,29 @@ def alive(doc, element):
         return False
 
 
+ACCENT = (0xE8, 0x83, 0x3C)       # the /slantis orange: marks the copy being previewed
+
+
 class Review(object):
     """The 3D view the picking window previews, one copy at a time.
 
     The view is called REVIEW_VIEW: reused when a 3D view (not a template) with
     that name exists, else made once from the model's 3D view type, and then
     deleted by finish() because this run made it. It is never made active: the
-    window hosts it in a PreviewControl. Every method that touches the model
-    runs in a valid API context (the picking window gets one through an
-    ExternalEvent) and in a short transaction of its own.
+    window hosts it in a PreviewControl. The copy is not isolated (a temporary
+    isolate makes the preview draw Revit's cyan frame and label): a tight
+    section box frames it and a graphic override paints it in the accent
+    orange, the neighbours inside the box staying as context. Every method
+    that touches the model runs in a valid API context (the picking window gets
+    one through an ExternalEvent) and in a short transaction of its own.
     """
 
     def __init__(self, doc):
         self.doc = doc
         self.view = None
         self.created = False      # this run made the view
-        self.isolated = False
+        self.painted = []         # ElementIds carrying the override right now
+        self._solid = None
 
     def _find(self):
         for v in DB.FilteredElementCollector(self.doc).OfClass(DB.View3D):
@@ -1184,13 +1190,48 @@ class Review(object):
             self.view = self._find() or self._create()
         return self.view
 
+    def _solid_fill(self):
+        """The id of the solid drafting fill pattern, or None."""
+        if self._solid is None:
+            self._solid = False
+            for fp in DB.FilteredElementCollector(self.doc).OfClass(DB.FillPatternElement):
+                try:
+                    pat = fp.GetFillPattern()
+                    if pat.IsSolidFill and pat.Target == DB.FillPatternTarget.Drafting:
+                        self._solid = fp.Id
+                        break
+                except Exception:
+                    pass
+        return self._solid or None
+
+    def _accent(self):
+        """The override that paints a copy orange: lines and a solid surface."""
+        color = DB.Color(*ACCENT)
+        ogs = DB.OverrideGraphicSettings()
+        ogs.SetProjectionLineColor(color)
+        ogs.SetCutLineColor(color)
+        solid = self._solid_fill()
+        if solid is not None:
+            ogs.SetSurfaceForegroundPatternId(solid)
+            ogs.SetSurfaceForegroundPatternColor(color)
+            ogs.SetCutForegroundPatternId(solid)
+            ogs.SetCutForegroundPatternColor(color)
+        return ogs
+
+    def _unpaint(self, view):
+        blank = DB.OverrideGraphicSettings()
+        for eid in self.painted:
+            try:
+                view.SetElementOverrides(eid, blank)
+            except Exception:
+                pass       # the element is gone: nothing to reset
+        self.painted = []
+
     def show(self, instances):
-        """Frame and isolate these instances in the review view, in one short
-        transaction. Raises with a readable message when Revit will not."""
+        """Frame these instances with a tight section box and paint them
+        orange, resetting the copy shown before, in one short transaction.
+        Raises with a readable message when Revit will not."""
         view = self.ensure_view()
-        ids = List[DB.ElementId]()
-        for fi in instances:
-            ids.Add(fi.Id)
         mode = DB.TemporaryViewMode.TemporaryHideIsolate
         t = DB.Transaction(self.doc, "Preview in-place copy")
         t.Start()
@@ -1201,11 +1242,13 @@ class Review(object):
                     view.ViewTemplateId = DB.ElementId.InvalidElementId
             except Exception:
                 pass
+            # A view left isolated by an earlier version of the tool.
             try:
                 if view.IsInTemporaryViewMode(mode):
                     view.DisableTemporaryViewMode(mode)
             except Exception:
                 pass
+            self._unpaint(view)
             box = self._box_around(instances)
             if box is not None:
                 try:
@@ -1213,15 +1256,18 @@ class Review(object):
                     view.IsSectionBoxActive = True
                 except Exception:
                     pass
-            view.IsolateElementsTemporary(ids)
+            ogs = self._accent()
+            for fi in instances:
+                view.SetElementOverrides(fi.Id, ogs)
+                self.painted.append(fi.Id)
             t.Commit()
         except Exception:
             if t.HasStarted() and not t.HasEnded():
                 t.RollBack()
+            self.painted = []
             raise
-        self.isolated = True
 
-    def _box_around(self, instances, pad=2.0):
+    def _box_around(self, instances, pad=1.0):
         """The model-space box of these instances, padded on every side."""
         lo = hi = None
         for fi in instances:
@@ -1244,21 +1290,16 @@ class Review(object):
         box.Max = DB.XYZ(hi[0] + pad, hi[1] + pad, hi[2] + pad)
         return box
 
-    def clear_isolate(self):
-        """Drop the temporary isolate (and, on a view that was already there,
-        the section box this run set). One short transaction."""
+    def clear(self):
+        """Reset the override and put the section box away, on a view that was
+        already in the model. One short transaction."""
         if self.view is None:
             return
-        mode = DB.TemporaryViewMode.TemporaryHideIsolate
         view = self.view
         t = DB.Transaction(self.doc, "Clear in-place preview")
         t.Start()
         try:
-            try:
-                if view.IsInTemporaryViewMode(mode):
-                    view.DisableTemporaryViewMode(mode)
-            except Exception:
-                pass
+            self._unpaint(view)
             try:
                 view.IsSectionBoxActive = False
             except Exception:
@@ -1267,11 +1308,10 @@ class Review(object):
         except Exception:
             if t.HasStarted() and not t.HasEnded():
                 t.RollBack()
-        self.isolated = False
 
     def finish(self):
         """Leave the model as found: the view goes if this run made it, else its
-        isolate and section box are cleared. The PreviewControl must be
+        override and section box are cleared. The PreviewControl must be
         disposed first. Never raises."""
         if self.view is None:
             return
@@ -1288,8 +1328,8 @@ class Review(object):
                     t.RollBack()
         if not done:
             try:
-                self.clear_isolate()
+                self.clear()
             except Exception:
                 pass
         self.view = None
-        self.isolated = False
+        self.painted = []
