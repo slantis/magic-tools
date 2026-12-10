@@ -37,7 +37,9 @@ import usage
 
 import clr
 clr.AddReference("System.Windows.Forms")
-from System.Windows import Visibility
+from System.Collections.Generic import List
+from System.Windows import Visibility, RoutedEventHandler
+from System.Windows.Controls import CheckBox
 from System.Windows.Forms import (FolderBrowserDialog, OpenFileDialog,
                                   DialogResult)
 
@@ -519,6 +521,178 @@ def _ask(units, taken):
     return state['result']
 
 
+# -- The picking list ---------------------------------------------------------
+#
+# slantisui's pick_list cannot leave the list for a moment and come back with
+# the same ticks, so the list is built here with ui.parse, the way _ask is.
+
+_PICK_BODY = u'''
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
+    <TextBox x:Name="txtFilter" Grid.Row="0" Height="34" Margin="0,0,0,12"
+             ToolTip="Type to filter the list"/>
+    <Border Grid.Row="1" CornerRadius="8" Background="#FFFFFF"
+            BorderBrush="#ECE9E4" BorderThickness="1" ClipToBounds="True">
+      <DataGrid x:Name="grid" AutoGenerateColumns="False"
+                HeadersVisibility="None" SelectionMode="Single"
+                CanUserAddRows="False" CanUserDeleteRows="False"
+                CanUserSortColumns="False"
+                CanUserResizeRows="False" CanUserResizeColumns="False">
+        <DataGrid.Columns>
+          <DataGridTemplateColumn Width="44">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate>
+                <CheckBox Style="{StaticResource BrandCheck}"
+                          IsChecked="{Binding Checked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                          HorizontalAlignment="Center"/>
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
+          <DataGridTextColumn Width="*" Binding="{Binding Name}" IsReadOnly="True">
+            <DataGridTextColumn.ElementStyle>
+              <Style TargetType="TextBlock">
+                <Setter Property="VerticalAlignment" Value="Center"/>
+                <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+              </Style>
+            </DataGridTextColumn.ElementStyle>
+          </DataGridTextColumn>
+        </DataGrid.Columns>
+      </DataGrid>
+    </Border>
+  </Grid>
+'''
+
+_PICK_FOOTER = u'''
+  <Grid>
+    <TextBlock x:Name="lblCount" VerticalAlignment="Center" Foreground="#A6A199"
+               FontSize="11.5"/>
+    <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
+      <Button x:Name="btnShow"   Content="Show in model" Style="{StaticResource BtnGhost}" Margin="0,0,8,0"
+              ToolTip="Closes this list, selects the ticked families in the model and zooms to them, then brings the list back as it was."/>
+      <Button x:Name="btnAll"    Content="Select all" Style="{StaticResource BtnGhost}" Margin="0,0,8,0"/>
+      <Button x:Name="btnOK"     Content="Continue"   Style="{StaticResource BtnPrimary}" Margin="0,0,8,0"/>
+      <Button x:Name="btnCancel" Content="Cancel"     Style="{StaticResource BtnGhost}"/>
+    </StackPanel>
+  </Grid>
+'''
+
+
+class _Row(object):
+    """One row: `Name` is the text shown and matched, `Checked` is bound
+    TwoWay to the tick so it lives on the row."""
+
+    def __init__(self, entry):
+        self.entry = entry
+        self.Name = _label(entry)
+        self.Checked = False
+
+
+def _pick_entries(entries, memory, subtitle):
+    """Show the list once.
+
+    `memory` keeps the ticks and the search text between openings. Returns
+    ('go', ticked entries), ('show', entries to show) or None when cancelled.
+    """
+    from System.Collections.ObjectModel import ObservableCollection
+
+    win = ui.parse(TOOL, subtitle, _PICK_BODY, _PICK_FOOTER, width=700,
+                   height=580, context=doc.Title)
+    grid = win.FindName("grid")
+    txt_filter = win.FindName("txtFilter")
+    lbl_count = win.FindName("lblCount")
+    btn_show = win.FindName("btnShow")
+    btn_all = win.FindName("btnAll")
+    btn_ok = win.FindName("btnOK")
+    btn_cancel = win.FindName("btnCancel")
+
+    rows = [_Row(e) for e in entries]
+    for row in rows:
+        row.Checked = row.entry.key in memory['ticked']
+    state = {'result': None, 'visible': rows}
+    txt_filter.Text = memory.get('search', u'')
+
+    def _save_memory():
+        memory['ticked'] = set(r.entry.key for r in rows if r.Checked)
+        memory['search'] = txt_filter.Text or u''
+
+    def _update_count():
+        ticked = sum(1 for r in rows if r.Checked)
+        lbl_count.Text = u"{} selected   |   {} of {} shown".format(
+            ticked, len(state['visible']), len(rows))
+        pickable = [r for r in state['visible'] if not r.entry.skip]
+        btn_all.Content = u"Clear all" if (pickable and all(
+            r.Checked for r in pickable)) else u"Select all"
+
+    def _refresh():
+        q = (txt_filter.Text or u'').strip().lower()
+        state['visible'] = [r for r in rows if not q or q in r.Name.lower()]
+        col = ObservableCollection[object]()
+        for r in state['visible']:
+            col.Add(r)
+        grid.ItemsSource = col
+        _update_count()
+
+    def on_all(_s, _e):
+        pickable = [r for r in state['visible'] if not r.entry.skip]
+        turn_on = not (pickable and all(r.Checked for r in pickable))
+        for r in pickable:
+            r.Checked = turn_on
+        _refresh()   # rebinds the rows so the ticks redraw
+
+    def on_check(_s, _e):
+        # CheckBox.ClickEvent and not Checked/Unchecked: those also fire while
+        # WPF draws virtualized rows, which would miscount on scroll.
+        _update_count()
+
+    def on_show(_s, _e):
+        picked = [r.entry for r in rows if r.Checked]
+        if not picked and grid.SelectedItem is not None:
+            picked = [grid.SelectedItem.entry]
+        if not picked:
+            return
+        _save_memory()
+        state['result'] = ('show', picked)
+        win.Close()
+
+    def on_ok(_s, _e):
+        picked = [r.entry for r in rows if r.Checked]
+        if not picked:
+            return
+        _save_memory()
+        state['result'] = ('go', picked)
+        win.Close()
+
+    txt_filter.TextChanged += lambda s, e: _refresh()
+    btn_all.Click += on_all
+    btn_show.Click += on_show
+    btn_ok.Click += on_ok
+    btn_cancel.Click += lambda s, e: win.Close()
+    grid.AddHandler(CheckBox.ClickEvent, RoutedEventHandler(on_check), True)
+
+    _refresh()
+    txt_filter.Focus()
+    win.ShowDialog()
+    return state['result']
+
+
+def _show_in_model(entries):
+    """Select the instances of these families and zoom to them. Returns an
+    error text, or u'' when it worked."""
+    ids = List[DB.ElementId]()
+    for entry in entries:
+        for fi in entry.instances:
+            ids.Add(fi.Id)
+    try:
+        uidoc.Selection.SetElementIds(ids)
+        uidoc.ShowElements(ids)
+    except Exception as err:
+        return _err(err)
+    return u''
+
+
 # -- Build the family --------------------------------------------------------
 
 def _build_family(solids, origin, template, rfa_path, category, keep_category):
@@ -941,12 +1115,26 @@ with usage.tool_run(__file__) as run:
                     pb.update_progress(i, len(entries))
                     _sign(entry)
                 pb.update_progress(len(entries), len(entries))
-            picked = ui.pick_list(entries, title=TOOL,
-                                  subtitle=u"Nothing was selected - tick the "
-                                           u"in-place families to convert",
-                                  button_name=u"Continue", multiselect=True,
-                                  width=640, height=560,
-                                  name_fn=_label, context=doc.Title)
+            # The list is a modal window, so Revit cannot navigate while it is
+            # open: "Show in model" closes it, shows, and opens it again with
+            # the same ticks and search.
+            memory = {'ticked': set(), 'search': u''}
+            picked = None
+            while True:
+                answer = _pick_entries(entries, memory,
+                                       u"Nothing was selected - tick the in-place "
+                                       u"families to convert")
+                if answer is None:
+                    break
+                action, chosen = answer
+                if action == 'show':
+                    problem = _show_in_model(chosen)
+                    if problem:
+                        ui.alert(u"Revit could not show them: {}".format(problem),
+                                 title=TOOL, context=doc.Title)
+                    continue
+                picked = chosen
+                break
             if not picked:
                 script.exit()
         else:
