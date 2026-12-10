@@ -1512,6 +1512,24 @@ def _unit_lines(res, multi, family_label, angle):
         lines.append(u"  solids rebuilt as free-form         {}".format(res['made']))
         lines.append(u"  solids left out                     {}".format(res['failed']))
         lines.append(u"  mesh-only pieces skipped            {}".format(res['meshes']))
+    given = res['given']
+    if given['phases'] or given['worksets']:
+        lines.append(u"")
+        lines.append(u"GIVEN      what each new instance took from its original:")
+        if given['phases']:
+            lines.append(u"  phase                               {}".format(
+                u", ".join(sorted(given['phases']))))
+        if given['worksets']:
+            lines.append(u"  workset                             {}".format(
+                u", ".join(sorted(given['worksets']))))
+    if given['unset']:
+        lines.append(u"  could not be given                  {}".format(
+            u", ".join(sorted(given['unset']))))
+    if given['options']:
+        lines.append(u"  DESIGN OPTION: the originals were in {}. The new "
+                     u"instances are in the main model: the API cannot put an "
+                     u"instance into an option.".format(
+                         u"; ".join(sorted(given['options']))))
     lines.append(u"")
     lines.append(u"INSTANCES")
     lines.append(u"  new instances placed                {}".format(counts['placed']))
@@ -1703,6 +1721,11 @@ def _row_card(win, res, multi, family_label, angle, on_select, on_show, on_path)
     else:
         body.Children.Add(_text(res['error'] or u"Nothing was placed.", size=12,
                                 color=ui.STATUS_BAD))
+    if res['given']['options']:
+        body.Children.Add(_text(u"Original was in design option {}; the new "
+                                u"instances are in the main model.".format(
+                                    u"; ".join(sorted(res['given']['options']))),
+                                size=12, color=ui.STATUS_WARN))
     if ok and counts['failed']:
         body.Children.Add(_text(u"{} could not be replaced; their originals stay "
                                 u"in the model.".format(counts['failed']),

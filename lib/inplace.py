@@ -748,7 +748,73 @@ def _new_result(unit):
                        'family_purged': 0},
             'replaced': [],
             'new_ids': [],            # the new instances, for the report's Select / Show
+            'given': {'phases': set(), 'worksets': set(), 'options': set(),
+                      'unset': set()},
             'family_type': u''}
+
+
+def _inherit(doc, new, old, res):
+    """Give the new instance what its original has: the phase it was created
+    and demolished in (a new instance otherwise takes the view's phase, and the
+    default phase filter hides it from a view in another one), its workset
+    (otherwise the active workset, which may be hidden or somebody else's) and
+    its Comments. Mark is NOT carried: the original still holds that value while
+    both exist, and a duplicate Mark raises a warning. Each step is best
+    effort; what could not be given goes in res['given']['unset']. Runs inside
+    the placement transaction, so before the originals are deleted."""
+    given = res['given']
+    for bip, tag in ((DB.BuiltInParameter.PHASE_CREATED, u"created phase"),
+                     (DB.BuiltInParameter.PHASE_DEMOLISHED, u"demolished phase")):
+        try:
+            po = old.get_Parameter(bip)
+            pn = new.get_Parameter(bip)
+            if po is None or pn is None:
+                continue
+            want = po.AsElementId()
+            if pn.AsElementId() != want:
+                if pn.IsReadOnly or not pn.Set(want):
+                    given['unset'].add(tag)
+                    continue
+            if want != DB.ElementId.InvalidElementId:
+                given['phases'].add(u"{} {}".format(
+                    name_of(doc.GetElement(want)),
+                    u"(created)" if bip == DB.BuiltInParameter.PHASE_CREATED
+                    else u"(demolished)"))
+        except Exception:
+            given['unset'].add(tag)
+    if doc.IsWorkshared:
+        try:
+            po = old.get_Parameter(DB.BuiltInParameter.ELEM_PARTITION_PARAM)
+            pn = new.get_Parameter(DB.BuiltInParameter.ELEM_PARTITION_PARAM)
+            want = po.AsInteger()
+            if pn.AsInteger() != want:
+                if pn.IsReadOnly or not pn.Set(want):
+                    raise Exception(u"read-only")
+            ws = doc.GetWorksetTable().GetWorkset(old.WorksetId)
+            given['worksets'].add(ws.Name)
+        except Exception:
+            given['unset'].add(u"workset")
+    try:
+        bip = DB.BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS
+        text = old.get_Parameter(bip).AsString()
+        pn = new.get_Parameter(bip)
+        if text and pn is not None and not pn.IsReadOnly:
+            pn.Set(text)
+    except Exception:
+        pass
+    try:
+        opt = old.DesignOption
+        if opt is not None and not opt.IsPrimary:
+            label = name_of(opt)
+            try:
+                owner = doc.GetElement(opt.get_Parameter(
+                    DB.BuiltInParameter.OPTION_SET_ID).AsElementId())
+                label = u"{}: {}".format(name_of(owner), label)
+            except Exception:
+                pass
+            given['options'].add(label)
+    except Exception:
+        pass
 
 
 def _rotate_at(doc, element_id, point, angle):
@@ -858,6 +924,7 @@ def _place_new(doc, unit, new_family, res):
                 if abs(tg.turn) > 1e-9:
                     _rotate_at(doc, new_inst.Id, tg.point, tg.turn)
                     counts['rotated'] += 1
+                _inherit(doc, new_inst, tg.fi, res)
                 counts['placed'] += 1
                 res['replaced'].append((tg.entry, tg.fi.Id))
                 res['new_ids'].append(new_inst.Id)
@@ -1047,6 +1114,7 @@ def convert_existing(doc, unit, symbol, group_degrees, calib):
                     res['warnings'].append(u"Element {} could not be replaced: {}"
                                            .format(id_val(tg.fi.Id), err_text(err)))
                     continue
+                _inherit(doc, new_inst, tg.fi, res)
                 counts['placed'] += 1
                 if abs(total) > 1e-9:
                     counts['rotated'] += 1
