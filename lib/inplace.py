@@ -1221,15 +1221,62 @@ class Review(object):
         for fi in instances:
             ids.Add(fi.Id)
         view = self.view
-        self._temp_mode(lambda: view.IsolateElementsTemporary(ids))
+        # Frame and isolate in one transaction, in the review view itself.
+        # uidoc.ShowElements is not used: Revit picks its own view for it and
+        # jumped to a plan where the copy could not be seen.
+        t = DB.Transaction(self.doc, "Frame review view")
+        t.Start()
+        try:
+            # A template on the review view could hide the copy's category.
+            try:
+                if view.ViewTemplateId != DB.ElementId.InvalidElementId:
+                    view.ViewTemplateId = DB.ElementId.InvalidElementId
+            except Exception:
+                pass
+            box = self._box_around(instances)
+            if box is not None:
+                try:
+                    view.SetSectionBox(box)
+                    view.IsSectionBoxActive = True
+                except Exception:
+                    pass
+            view.IsolateElementsTemporary(ids)
+            t.Commit()
+        except Exception:
+            if t.HasStarted() and not t.HasEnded():
+                t.RollBack()
+            raise
         self.isolated = True
         self.uidoc.Selection.SetElementIds(ids)
-        try:
-            self.uidoc.ShowElements(ids)
-        except Exception:
-            for uv in self.uidoc.GetOpenUIViews():
+        for uv in self.uidoc.GetOpenUIViews():
+            try:
                 if id_val(uv.ViewId) == id_val(view.Id):
                     uv.ZoomToFit()
+            except Exception:
+                pass
+
+    def _box_around(self, instances, pad=2.0):
+        """The model-space box of these instances, padded on every side."""
+        lo = hi = None
+        for fi in instances:
+            try:
+                bb = fi.get_BoundingBox(None)
+            except Exception:
+                bb = None
+            if bb is None:
+                continue
+            if lo is None:
+                lo = [bb.Min.X, bb.Min.Y, bb.Min.Z]
+                hi = [bb.Max.X, bb.Max.Y, bb.Max.Z]
+            else:
+                lo = [min(lo[0], bb.Min.X), min(lo[1], bb.Min.Y), min(lo[2], bb.Min.Z)]
+                hi = [max(hi[0], bb.Max.X), max(hi[1], bb.Max.Y), max(hi[2], bb.Max.Z)]
+        if lo is None:
+            return None
+        box = DB.BoundingBoxXYZ()
+        box.Min = DB.XYZ(lo[0] - pad, lo[1] - pad, lo[2] - pad)
+        box.Max = DB.XYZ(hi[0] + pad, hi[1] + pad, hi[2] + pad)
+        return box
 
     def finish(self):
         """Clear the isolate and go back to the view the user came from. The
