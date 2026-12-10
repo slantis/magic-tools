@@ -48,6 +48,7 @@ try:
     from Autodesk.Revit.UI import PreviewControl
 except Exception:       # a Revit without it: the tree still works
     PreviewControl = None
+from Autodesk.Revit.UI import PostableCommand, RevitCommandId
 
 doc = revit.doc
 uidoc = revit.uidoc
@@ -1745,8 +1746,9 @@ def _row_card(win, res, multi, family_label, angle, on_select, on_show, on_path)
         btns.Margin = Thickness(12, 0, 0, 0)
         for label, handler, tip in (
                 (u"Select", on_select, u"Selects the new instances in the model."),
-                (u"Show", on_show, u"Selects them and zooms the active view to "
-                                   u"them, if that view can show them.")):
+                (u"Show", on_show, u"Selects them and starts Revit's Selection Box "
+                                   u"(BX): a 3D view with a section box "
+                                   u"around them.")):
             b = Button()
             b.Content = label
             b.ToolTip = tip
@@ -1815,7 +1817,18 @@ def _report(mode, results, skipped, not_run, family_label, angles, asked, delete
                 if not zoom:
                     _status(u"Selected {} new instance(s).".format(ids.Count))
                     return
-                _status(_zoom_to(uidoc_now, ids))
+                # Revit's own Selection Box (BX): a 3D view with a section box
+                # around the selection, opened or reused by Revit itself.
+                try:
+                    uiapp.PostCommand(RevitCommandId.LookupPostableCommandId(
+                        PostableCommand.SelectionBox))
+                    _status(u"Selected {} new instance(s); Revit's Selection "
+                            u"Box (BX) is opening a 3D view around them."
+                            .format(ids.Count))
+                except Exception as err:
+                    _status(u"Selected {} new instance(s), but Revit would not "
+                            u"start Selection Box: {}. Press BX.".format(
+                                ids.Count, inplace.err_text(err)))
             except Exception as err:
                 _status(u"Could not do that: {}".format(inplace.err_text(err)))
         return job
@@ -1868,42 +1881,6 @@ def _report(mode, results, skipped, not_run, family_label, angles, asked, delete
     win.FindName("btnCopy").Click += on_copy
     win.FindName("btnClose").Click += lambda s, e: win.Close()
     modeless.show(win, _REPORT_KEY, doc=doc)
-
-
-def _zoom_to(uidoc_now, ids):
-    """Select `ids` and zoom the ACTIVE view to them when it can show them;
-    returns the status line. The view is never changed."""
-    view = uidoc_now.ActiveView
-    uidoc_now.Selection.SetElementIds(ids)
-    try:
-        seen = DB.FilteredElementCollector(doc, view.Id).WherePasses(
-            DB.ElementIdSetFilter(ids)).ToElementIds()
-    except Exception:
-        seen = None
-    if seen is None or seen.Count == 0:
-        return (u"Selected {}, but the active view ({}) does not show them. "
-                u"Open a view that does.".format(ids.Count, inplace.name_of(view)))
-    lo = hi = None
-    for eid in seen:
-        bb = doc.GetElement(eid).get_BoundingBox(None)
-        if bb is None:
-            continue
-        if lo is None:
-            lo = [bb.Min.X, bb.Min.Y, bb.Min.Z]
-            hi = [bb.Max.X, bb.Max.Y, bb.Max.Z]
-        else:
-            lo = [min(lo[i], v) for i, v in enumerate((bb.Min.X, bb.Min.Y, bb.Min.Z))]
-            hi = [max(hi[i], v) for i, v in enumerate((bb.Max.X, bb.Max.Y, bb.Max.Z))]
-    if lo is None:
-        return u"Selected {}.".format(ids.Count)
-    for uv in uidoc_now.GetOpenUIViews():
-        if uv.ViewId.Equals(view.Id):
-            pad = 1.0
-            uv.ZoomAndCenterRectangle(DB.XYZ(lo[0] - pad, lo[1] - pad, lo[2] - pad),
-                                      DB.XYZ(hi[0] + pad, hi[1] + pad, hi[2] + pad))
-            return u"Selected {} and zoomed {} to them.".format(
-                ids.Count, inplace.name_of(view))
-    return u"Selected {}; the active view is not open to zoom.".format(ids.Count)
 
 
 # -- Run ---------------------------------------------------------------------------------
