@@ -39,7 +39,7 @@ KNOWN_TOOLS = sorted([
     'Inspect View Overrides', 'Next Sheet', 'Parent Sheet', 'Previous Sheet',
     'Print Set Manager', 'Rename Families', 'Select Same Family',
     'Select Same Type', 'Selection Manager', 'View Template Manager',
-    'Replace In-Place', 'Grid Sync', 'Align View Titles',
+    'Replace In-Place', 'Grid Sync', 'Match Reference Sheet Plan',
 ])
 
 

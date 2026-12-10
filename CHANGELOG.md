@@ -25,8 +25,12 @@ All notable changes to Magic Tools are listed here. The format follows
 - **Grid Sync** (Favorites, Annotate): copies the 2D extents of the selected grids from the
   active view to the views you pick, with filters for scope box, placed on a sheet and
   print set.
-- **Align View Titles** (Favorites, Annotate): puts the view titles of the sheets you pick
-  at the position they have on a reference viewport. Legends are skipped.
+- **Match Reference Sheet Plan** (Favorites, Annotate): makes plan sheets look like a
+  reference sheet that is already right. It lists the sheets that hold one plan view at
+  the reference's scale and gives each one the reference's crop (rectangle, drawn outline
+  or scope box), the same spot on the sheet relative to its titleblock, and the title and
+  north arrow where the reference has them. Compare previews every change; Apply is one
+  undo step.
 
 ### Fixed
 
