@@ -19,7 +19,8 @@
   "group": "Annotate",
   "tools": [
    "Cloud Manager",
-   "Clean Explode CAD"
+   "Clean Explode CAD",
+   "Grid Sync"
   ]
  },
  {
