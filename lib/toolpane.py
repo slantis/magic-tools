@@ -14,8 +14,8 @@ THREE SETS, NOT THREE FILES. The second set (2026-08-19) arrived the day after
 the first and would have been a 450-line copy with a different GROUPS list.
 Everything that is not the configuration is identical, so the difference is
 where it belongs: a few class attributes at the bottom of this file, one class
-per set (AllTools, CleanUpPane, AnalysisPane today; only AllTools has a door on
-the ribbon, the other two have none: see AnalysisPane at the bottom). The XAML
+per set (AllTools, CleanUpPane, AnalysisPane today; AllTools and CleanUpPane
+have a door on the ribbon, AnalysisPane has none: see it at the bottom). The XAML
 is shared for the same reason -- it holds the shell and not one word about
 which tools are in it.
 
@@ -444,14 +444,24 @@ class Tile(object):
 # Matching is exact and case-sensitive on purpose: an alias that differs from
 # its master only by case is in here rather than folded away, so the table
 # says out loud what diverged. A tool with the same name in both extensions
-# is simply not in the table. The open source edition does not use it: none of
-# its tools is in the table, so it has no effect there.
+# is simply not in the table. In the open source edition it matters for the
+# Clean Up Tools window: its spec and toolscan.COUNTERS call the Manage and
+# Purge tools by their master names, and this table finds their folders.
+#
+# Merge Line Styles became Manage Line Styles (it absorbed Line Style Cleaner),
+# Search and Merge Line Patterns became Manage Line Patterns (it absorbed
+# Analyze and Delete), and Merge Text Types, Merge Filled Regions and Merge Dim
+# Styles became Manage Text Types, Manage Filled Regions and Manage Dim Styles
+# (one window each, with Delete unused).
 ALIASES = {
     "Purge Unused Filters":   ("Purge Filters",),
     "Purge Unused VT":        ("Purge Templates",),
-    "Analyze and Delete Line Patterns": ("Analyze and Delete",),
-    "Search and Merge Line Patterns":   ("Search and Merge",),
+    "Search and Merge Line Patterns":   ("Manage Line Patterns",),
     "Check Phase":            ("Check phase",),
+    "Merge Line Styles":      ("Manage Line Styles",),
+    "Merge Text Types":       ("Manage Text Types",),
+    "Merge Filled Regions":   ("Manage Filled Regions",),
+    "Merge Dim Styles":       ("Manage Dim Styles",),
 }
 
 
@@ -2181,12 +2191,12 @@ class AllTools(ToolPane):
 
 
 class CleanUpPane(ToolPane):
-    """The 15 audit / merge / purge / line tools (not part of this edition).
+    """The clean up tools: purge, merge and line cleanup, as a window.
 
     A door over one group of the Favorites panel: it names its tools and
     draws nothing else (orphans off), so the other tools that share the
-    panel with these stay in All Tools. No button opens it here; it stays as
-    the example of a set that is a door over one group.
+    panel with these stay in All Magic Tools only. The Clean Up Tools button
+    of the Tools panel opens it.
     """
 
     panel_title = "Clean Up Tools"
@@ -2198,29 +2208,22 @@ class CleanUpPane(ToolPane):
     # fades as the tools play in, and the second one waits in the detail panel
     # until a tool is picked. Different poses because they do different jobs --
     # one presents, one waits.
-    card_pose = "salem-12-se-lame.png"
+    card_pose = "licking.png"
     card_line = "Clean model, happy cat"
-    empty_pose = "salem-13-apoyado.png"
+    empty_pose = "resting.png"
     # ORDER IS WHAT THIS LIST IS FOR: collect() walks it as written and build()
     # draws one row per entry, so the top of the list is the top of the gallery.
-    # Reordered 2026-09-01 to what gets reached for most: purge and merge first,
-    # audit and links last (they are read before a delivery, not all day).
+    # Purge and merge first, what gets reached for most; the audit row last.
     #
-    # The four line tools are ONE group and not two, with a Head splitting it:
+    # The two line tools are ONE group and not two, with a Head splitting it:
     # each entry here is a DockPanel of its own -- a header plus a WrapPanel --
-    # so two groups can never share a row whatever the width is, and 2 + 2 tiles
-    # would cost two rows to say what four tiles say in one. They had to sit on
-    # one line AND be told apart, which is exactly what the inline sub-heading
-    # is for: LINE STYLES in the gutter, its two tools, LINE PATTERNS between
-    # the tiles, its two. Both names carry their line break: two words, two
-    # lines, right aligned against the tiles (2026-09-05). Links rides
-    # the Audit row the same way since the same day.
+    # so two groups can never share a row whatever the width is. They had to
+    # sit on one line AND be told apart, which is exactly what the inline
+    # sub-heading is for: LINE STYLES in the gutter, its tool, LINE PATTERNS
+    # between the tiles, its tool. Both names carry their line break: two
+    # words, two lines, right aligned against the tiles.
     #
-    # 2026-09-05: one audit leaves this window (found hard to understand; it
-    # stays in All Tools only), and another audit gives its slot to a tool
-    # brought over from another extension: the Scan already says how many
-    # in-place families the model has, so the slot is better spent on the tool
-    # that ACTS on them. Both audits stay in All Magic Tools.
+    # The names are the master names; ALIASES above finds each folder.
     pane_groups = [
         ("Purge", ["Scope Boxes",
                    "Purge Unused Filters",
@@ -2229,16 +2232,11 @@ class CleanUpPane(ToolPane):
         ("Merge", ["Merge Filled Regions",
                    "Merge Dim Styles",
                    "Merge Text Types"]),
-        ("Line\nStyles", ["Line Style Cleaner",
-                           "Merge Line Styles",
+        ("Line\nStyles", ["Merge Line Styles",
                            Head("Line\nPatterns"),
-                           "Analyze and Delete Line Patterns",
                            "Search and Merge Line Patterns"]),
         ("Audit", ["Replace In-Place",
-                   "Audit Ref Planes",
-                   "Unplaced Rooms",
-                   Head("Links"),
-                   "Pin All Links"]),
+                   "Unplaced Rooms"]),
     ]
 
 
