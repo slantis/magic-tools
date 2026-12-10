@@ -2,6 +2,7 @@
 # The '--- Group' lines are the seams between groups (lib/favbar.seams).
 layout:
   - Rename Families
+  - Replace In-Place
   - "--- Analysis"
   - Inspect Model Overrides
   - Inspect View Overrides

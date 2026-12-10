@@ -2,7 +2,8 @@
  {
   "group": "Actions",
   "tools": [
-   "Rename Families"
+   "Rename Families",
+   "Replace In-Place"
   ]
  },
  {
