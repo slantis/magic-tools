@@ -1150,6 +1150,7 @@ class Review(object):
         self.created = False      # this run made the view
         self.painted = []         # ElementIds carrying the override right now
         self._solid = None
+        self._prepared = False
 
     def _find(self):
         for v in DB.FilteredElementCollector(self.doc).OfClass(DB.View3D):
@@ -1218,6 +1219,56 @@ class Review(object):
             ogs.SetCutForegroundPatternColor(color)
         return ogs
 
+    # Model categories that are not geometry: hidden in the review view next to
+    # every annotation category, so only the building shows.
+    _NOT_GEOMETRY = (
+        "OST_VolumeOfInterest", "OST_Levels", "OST_Grids", "OST_CLines",
+        "OST_ReferenceLines", "OST_SectionBox", "OST_Cameras", "OST_Viewers",
+        "OST_Rooms", "OST_Areas", "OST_MEPSpaces", "OST_MEPSpaceSeparationLines",
+        "OST_RoomSeparationLines", "OST_AreaSchemeLines", "OST_PointClouds",
+        "OST_Sheets", "OST_ElevationMarks", "OST_SectionHeads", "OST_CalloutHeads",
+    )
+
+    def _tidy_view(self, view):
+        """Once per run, inside the preview transaction: hide the annotation
+        categories and the model ones that are not geometry, and set Fine detail
+        and the Hidden Line style (a flat orange fill reads best against
+        outlined neighbours). Each step is best effort."""
+        hide = []
+        try:
+            for cat in self.doc.Settings.Categories:
+                try:
+                    if cat.CategoryType == DB.CategoryType.Annotation:
+                        hide.append(cat.Id)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        for name in self._NOT_GEOMETRY:
+            bic = getattr(DB.BuiltInCategory, name, None)
+            if bic is None:
+                continue
+            try:
+                cat = DB.Category.GetCategory(self.doc, bic)
+                if cat is not None:
+                    hide.append(cat.Id)
+            except Exception:
+                pass
+        for cid in hide:
+            try:
+                if view.CanCategoryBeHidden(cid):
+                    view.SetCategoryHidden(cid, True)
+            except Exception:
+                pass
+        try:
+            view.DetailLevel = DB.ViewDetailLevel.Fine
+        except Exception:
+            pass
+        try:
+            view.DisplayStyle = DB.DisplayStyle.HLR
+        except Exception:
+            pass
+
     def _unpaint(self, view):
         blank = DB.OverrideGraphicSettings()
         for eid in self.painted:
@@ -1248,6 +1299,8 @@ class Review(object):
                     view.DisableTemporaryViewMode(mode)
             except Exception:
                 pass
+            if not self._prepared:
+                self._tidy_view(view)
             self._unpaint(view)
             box = self._box_around(instances)
             if box is not None:
@@ -1261,6 +1314,7 @@ class Review(object):
                 view.SetElementOverrides(fi.Id, ogs)
                 self.painted.append(fi.Id)
             t.Commit()
+            self._prepared = True
         except Exception:
             if t.HasStarted() and not t.HasEnded():
                 t.RollBack()

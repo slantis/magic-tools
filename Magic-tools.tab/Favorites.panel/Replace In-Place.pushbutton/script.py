@@ -10,9 +10,10 @@ __persistentengine__ = True
 
 import os
 import re
+import time
 import traceback
 
-from pyrevit import DB, revit
+from pyrevit import DB, HOST_APP, revit
 from slantisui import ui
 import inplace
 import modeless
@@ -526,7 +527,9 @@ def _open_window(units):
     ticked = memory['ticked']
     state = {'go': None, 'roots': [], 'col': None, 'rebuilding': False,
              'sel_key': None, 'cur': None, 'want': None, 'shown': None,
-             'closed': False, 'pc': None, 'sel_ids': None}
+             'closed': False, 'pc': None, 'sel_ids': None,
+             't_req': None, 'attempted': None, 'queued': 0.0, 'idling': False,
+             'uiapp': HOST_APP.uiapp}
     total_shapes = len(units)
     total_fams = sum(len(u.placements) for u in units)
 
@@ -566,8 +569,9 @@ def _open_window(units):
 
     # -- the preview pane ---------------------------------------------------
 
-    def _pane(message=None):
-        """Text in the pane, or (message None) the preview itself."""
+    def _pane(message=None, keep_step=False):
+        """Text in the pane, or (message None) the preview itself. keep_step
+        leaves the "< n of N >" row on screen (the loading text)."""
         if message is None:
             pv_msg.Visibility = Visibility.Collapsed
             pv_host.Visibility = Visibility.Visible
@@ -575,7 +579,8 @@ def _open_window(units):
             pv_msg.Text = message
             pv_msg.Visibility = Visibility.Visible
             pv_host.Visibility = Visibility.Collapsed
-            pv_step.Visibility = Visibility.Collapsed
+            if not keep_step:
+                pv_step.Visibility = Visibility.Collapsed
 
     def _dispose_pc():
         pc = state['pc']
@@ -642,72 +647,125 @@ def _open_window(units):
         except Exception:
             pass
 
-    def _preview_job(uiapp):
-        """Runs in a valid API context (ExternalEvent): frame and paint the
-        LATEST wanted copy in one short transaction, then mount the preview.
-        Always leaves one line in the modeless log."""
+    def _preview_job(uiapp, via):
+        """Runs in a valid API context (Idling or ExternalEvent): frame and
+        paint the LATEST wanted copy in one short transaction, then mount the
+        preview. Always leaves one line in the modeless log, with how long the
+        copy waited since it was highlighted."""
         entry = state['want']
         outcome = u"?"
+        t0 = time.time()
+        waited = int((t0 - state['t_req']) * 1000) if state['t_req'] else -1
         try:
-            if state['closed'] or entry is None:
-                outcome = u"skipped: closed or nothing wanted"
+            if state['closed']:
+                outcome = u"skipped: window closed"
+            elif entry is None:
+                outcome = u"skipped: nothing wanted"
             elif entry is state['shown'] and state['pc'] is not None:
                 outcome = u"skipped: already shown"
-            elif not _active(uiapp):
-                outcome = u"another model is active"
-                _pane(u"Switch back to this model to preview.")
             else:
-                live = [fi for fi in entry.instances if inplace.alive(doc, fi)]
-                if not live:
-                    state['shown'] = None
-                    outcome = u"copy gone"
-                    _pane(u"This copy is no longer in the model.")
-                elif PreviewControl is None:
-                    outcome = u"no PreviewControl in this Revit"
-                    _pane(u"The 3D preview is not available in this version of "
-                          u"Revit. The list works as usual.")
-                else:
-                    try:
-                        review.show(live)
-                    except Exception as err:
-                        state['shown'] = None
-                        outcome = u"show failed: {}".format(inplace.err_text(err))
-                        _pane(u"The preview could not be prepared: {}".format(
-                            inplace.err_text(err)))
-                    else:
-                        _select(uiapp, live)
-                        try:
-                            _mount()
-                        except Exception as err:
-                            state['shown'] = None
-                            _dispose_pc()
-                            outcome = u"mount failed: {}".format(inplace.err_text(err))
-                            _pane(u"The 3D preview could not be created: {}"
-                                  .format(inplace.err_text(err)))
-                        else:
-                            state['shown'] = entry
-                            outcome = u"previewed"
-                            _pane(None)
-                            if state['want'] is entry:
-                                pv_step.Visibility = Visibility.Visible
+                state['attempted'] = entry
+                outcome = _preview(uiapp, entry)
         except Exception as err:
             outcome = u"job raised: {}".format(inplace.err_text(err))
-            traceback.print_exc()
         finally:
             shown = state['shown']
-            _log(u"preview job: wanted={} shown={} -> {}".format(
-                entry.name if entry is not None else None,
-                shown.name if shown is not None else None, outcome))
+            _log(u"preview job via {}: waited {} ms, worked {} ms, wanted={} "
+                 u"shown={} -> {}".format(
+                     via, waited, int((time.time() - t0) * 1000),
+                     entry.name if entry is not None else None,
+                     shown.name if shown is not None else None, outcome))
+
+    def _preview(uiapp, entry):
+        if not _active(uiapp):
+            _pane(u"Switch back to this model to preview.")
+            return u"another model is active"
+        live = [fi for fi in entry.instances if inplace.alive(doc, fi)]
+        if not live:
+            state['shown'] = None
+            _pane(u"This copy is no longer in the model.")
+            return u"copy gone"
+        if PreviewControl is None:
+            _pane(u"The 3D preview is not available in this version of Revit. "
+                  u"The list works as usual.")
+            return u"no PreviewControl in this Revit"
+        try:
+            review.show(live)
+        except Exception as err:
+            state['shown'] = None
+            _pane(u"The preview could not be prepared: {}".format(
+                inplace.err_text(err)))
+            return u"show failed: {}".format(inplace.err_text(err))
+        _select(uiapp, live)
+        try:
+            _mount()
+        except Exception as err:
+            state['shown'] = None
+            _dispose_pc()
+            _pane(u"The 3D preview could not be created: {}".format(
+                inplace.err_text(err)))
+            return u"mount failed: {}".format(inplace.err_text(err))
+        state['shown'] = entry
+        _pane(None)
+        if state['want'] is entry:
+            pv_step.Visibility = Visibility.Visible
+        return u"previewed"
+
+    def _event_job(uiapp):
+        state['queued'] = 0.0
+        _preview_job(uiapp, u"event")
+
+    def _on_idle(sender, args):
+        """Idling while a copy is wanted and not yet shown. An ExternalEvent
+        waited up to 30 s for Revit to reach idle with the focus in this window;
+        here SetRaiseWithoutDelay keeps Idling coming, and the preview runs in
+        its first callback. Unsubscribes as soon as there is nothing left to
+        show, so an idle Revit pays nothing. No prints in here."""
+        try:
+            args.SetRaiseWithoutDelay()
+        except Exception:
+            pass
+        entry = state['want']
+        if (state['closed'] or entry is None or entry is state['shown']
+                or entry is state['attempted']):
+            _idle_off()
+            return
+        _preview_job(sender, u"idling")
+
+    def _idle_on():
+        if state['idling']:
+            return
+        try:
+            state['uiapp'].Idling += _on_idle
+            state['idling'] = True
+        except Exception as err:
+            _log(u"could not subscribe to Idling: {}".format(inplace.err_text(err)))
+
+    def _idle_off():
+        if not state['idling']:
+            return
+        state['idling'] = False
+        try:
+            state['uiapp'].Idling -= _on_idle
+        except Exception:
+            pass
 
     def _request():
-        """Ask for a preview of the latest wanted copy. Every request queues a
-        job: the job reads `want` when it runs, so a burst of selections
-        collapses to the last one and nothing can be left waiting on a flag."""
+        """Ask for a preview of the latest wanted copy. Two ways to get it run,
+        both reading `want` when they run (a burst collapses to its last
+        selection): the Idling subscription above, and one coalesced
+        ExternalEvent as a fallback."""
+        state['t_req'] = time.time()
+        state['attempted'] = None
+        _idle_on()
         try:
-            modeless.run(_preview_job, doc=None, title=TOOL)
+            # one pending event at most; a stale one (5 s) is requeued
+            if not state['queued'] or time.time() - state['queued'] > 5:
+                state['queued'] = time.time()
+                modeless.run(_event_job, doc=None, title=TOOL)
         except Exception as err:
+            state['queued'] = 0.0
             _log(u"preview request failed: {}".format(inplace.err_text(err)))
-            traceback.print_exc()
 
     def _sync_selection():
         try:
@@ -753,10 +811,8 @@ def _open_window(units):
             pv_step.Visibility = Visibility.Visible
             _log(u"select: {} (already shown)".format(entry.name))
             return
-        if state['pc'] is None:
-            _pane(u"Loading the preview...")
-        else:
-            pv_step.Visibility = Visibility.Visible
+        _pane(u"Loading {}...".format(entry.name), keep_step=True)
+        pv_step.Visibility = Visibility.Visible
         _log(u"select: {} -> request".format(entry.name))
         _request()
 
@@ -918,6 +974,7 @@ def _open_window(units):
         # The X, Cancel, Continue and Paste IDs all end here; only the last two
         # leave a `go` behind, so the X is a Cancel.
         state['closed'] = True
+        _idle_off()
         _dispose_pc()          # before the view goes
         modeless.run(_after_close, doc=None, title=TOOL)
 
