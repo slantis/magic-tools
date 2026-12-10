@@ -1115,23 +1115,34 @@ def delete_originals(doc, res):
                                .format(err_text(err)))
 
 
-# -- Show in model: a 3D review view, one copy at a time -------------------------------
+# -- Preview: a 3D review view that feeds the picking window's preview ----------------
+
+def alive(doc, element):
+    """True while this element is still in the model (a modeless window can sit
+    open while the model changes underneath it)."""
+    try:
+        if not element.IsValidObject:
+            return False
+        return doc.GetElement(element.Id) is not None
+    except Exception:
+        return False
+
 
 class Review(object):
-    """Shows an in-place copy in a 3D view of its own, isolated, and gives the
-    user's view back when it is done.
+    """The 3D view the picking window previews, one copy at a time.
 
     The view is called REVIEW_VIEW: reused when a 3D view (not a template) with
-    that name exists, else made once from the model's 3D view type. It is never
-    deleted. The isolate is temporary (Revit drops it with the view when the
-    model closes) and is cleared by finish().
+    that name exists, else made once from the model's 3D view type, and then
+    deleted by finish() because this run made it. It is never made active: the
+    window hosts it in a PreviewControl. Every method that touches the model
+    runs in a valid API context (the picking window gets one through an
+    ExternalEvent) and in a short transaction of its own.
     """
 
-    def __init__(self, doc, uidoc):
+    def __init__(self, doc):
         self.doc = doc
-        self.uidoc = uidoc
         self.view = None
-        self.origin = None       # the view the user was in
+        self.created = False      # this run made the view
         self.isolated = False
 
     def _find(self):
@@ -1153,9 +1164,9 @@ class Review(object):
             except Exception:
                 pass
         if vft is None:
-            raise Exception(u"This model has no 3D view type to make the review "
+            raise Exception(u"This model has no 3D view type to make the preview "
                             u"view from.")
-        t = DB.Transaction(self.doc, "Create review view")
+        t = DB.Transaction(self.doc, "Create preview view")
         t.Start()
         try:
             view = DB.View3D.CreateIsometric(self.doc, vft.Id)
@@ -1165,72 +1176,34 @@ class Review(object):
             if t.HasStarted() and not t.HasEnded():
                 t.RollBack()
             raise
+        self.created = True
         return view
 
-    def _temp_mode(self, action):
-        """Run a temporary-view-mode call. The API may or may not want an open
-        transaction for it, so it is tried bare first and, if Revit refuses,
-        inside a transaction of its own."""
-        try:
-            action()
-            return
-        except Exception:
-            pass
-        t = DB.Transaction(self.doc, "Isolate for review")
-        t.Start()
-        try:
-            action()
-            t.Commit()
-        except Exception:
-            if t.HasStarted() and not t.HasEnded():
-                t.RollBack()
-            raise
-
-    def _activate(self, view):
-        try:
-            if id_val(self.uidoc.ActiveView.Id) == id_val(view.Id):
-                return
-        except Exception:
-            pass
-        try:
-            self.uidoc.ActiveView = view
-        except Exception:
-            self.uidoc.RequestViewChange(view)
-
-    def clear_isolate(self):
-        if self.view is None or not self.isolated:
-            return
-        mode = DB.TemporaryViewMode.TemporaryHideIsolate
-        view = self.view
-        try:
-            self._temp_mode(lambda: view.DisableTemporaryViewMode(mode))
-        except Exception:
-            pass
-        self.isolated = False
-
-    def show(self, instances):
-        """Select these instances in the review view, isolate them and zoom to
-        them. Raises with a readable message when Revit will not."""
+    def ensure_view(self):
         if self.view is None:
             self.view = self._find() or self._create()
-        if self.origin is None:
-            self.origin = self.uidoc.ActiveView
-        self._activate(self.view)
-        self.clear_isolate()
+        return self.view
+
+    def show(self, instances):
+        """Frame and isolate these instances in the review view, in one short
+        transaction. Raises with a readable message when Revit will not."""
+        view = self.ensure_view()
         ids = List[DB.ElementId]()
         for fi in instances:
             ids.Add(fi.Id)
-        view = self.view
-        # Frame and isolate in one transaction, in the review view itself.
-        # uidoc.ShowElements is not used: Revit picks its own view for it and
-        # jumped to a plan where the copy could not be seen.
-        t = DB.Transaction(self.doc, "Frame review view")
+        mode = DB.TemporaryViewMode.TemporaryHideIsolate
+        t = DB.Transaction(self.doc, "Preview in-place copy")
         t.Start()
         try:
             # A template on the review view could hide the copy's category.
             try:
                 if view.ViewTemplateId != DB.ElementId.InvalidElementId:
                     view.ViewTemplateId = DB.ElementId.InvalidElementId
+            except Exception:
+                pass
+            try:
+                if view.IsInTemporaryViewMode(mode):
+                    view.DisableTemporaryViewMode(mode)
             except Exception:
                 pass
             box = self._box_around(instances)
@@ -1247,13 +1220,6 @@ class Review(object):
                 t.RollBack()
             raise
         self.isolated = True
-        self.uidoc.Selection.SetElementIds(ids)
-        for uv in self.uidoc.GetOpenUIViews():
-            try:
-                if id_val(uv.ViewId) == id_val(view.Id):
-                    uv.ZoomToFit()
-            except Exception:
-                pass
 
     def _box_around(self, instances, pad=2.0):
         """The model-space box of these instances, padded on every side."""
@@ -1278,14 +1244,52 @@ class Review(object):
         box.Max = DB.XYZ(hi[0] + pad, hi[1] + pad, hi[2] + pad)
         return box
 
-    def finish(self):
-        """Clear the isolate and go back to the view the user came from. The
-        review view stays in the model."""
-        self.clear_isolate()
-        if self.origin is not None and self.view is not None:
+    def clear_isolate(self):
+        """Drop the temporary isolate (and, on a view that was already there,
+        the section box this run set). One short transaction."""
+        if self.view is None:
+            return
+        mode = DB.TemporaryViewMode.TemporaryHideIsolate
+        view = self.view
+        t = DB.Transaction(self.doc, "Clear in-place preview")
+        t.Start()
+        try:
             try:
-                if id_val(self.origin.Id) != id_val(self.view.Id):
-                    self._activate(self.origin)
+                if view.IsInTemporaryViewMode(mode):
+                    view.DisableTemporaryViewMode(mode)
             except Exception:
                 pass
-        self.origin = None
+            try:
+                view.IsSectionBoxActive = False
+            except Exception:
+                pass
+            t.Commit()
+        except Exception:
+            if t.HasStarted() and not t.HasEnded():
+                t.RollBack()
+        self.isolated = False
+
+    def finish(self):
+        """Leave the model as found: the view goes if this run made it, else its
+        isolate and section box are cleared. The PreviewControl must be
+        disposed first. Never raises."""
+        if self.view is None:
+            return
+        done = False
+        if self.created:
+            t = DB.Transaction(self.doc, "Remove preview view")
+            t.Start()
+            try:
+                self.doc.Delete(self.view.Id)
+                t.Commit()
+                done = True
+            except Exception:
+                if t.HasStarted() and not t.HasEnded():
+                    t.RollBack()
+        if not done:
+            try:
+                self.clear_isolate()
+            except Exception:
+                pass
+        self.view = None
+        self.isolated = False

@@ -2,7 +2,11 @@
 __title__ = "Replace\nIn-Place"
 __author__ = 'slantis'
 # One line, one literal: the pyRevit 6.x loader shows only the first string of the __doc__ line.
-__doc__ = "Replaces Model In-Place families with loadable ones, either a NEW family rebuilt from the in-place geometry (an .rfa, free-form solids: the shape comes across, parameters, per-face materials, voids and hosting do not) or a family ALREADY LOADED, placed at the bounding-box center of each original. In-place copies of one shape ('Casework 1', 'Casework 2'...) are found by comparing their geometry and shown as ONE row; each shape gets one family and, for a loaded family, one rotation angle that the turned copies follow on their own. Select in-place elements first, or run with nothing selected to tick them in a tree of category > shape > copy (search, tri-state ticks, Show in model, Paste IDs); unticked copies stay out of that shape's run. The originals are deleted only if you confirm. The model is modified but NOT saved."
+__doc__ = "Replaces Model In-Place families with loadable ones, either a NEW family rebuilt from the in-place geometry (an .rfa, free-form solids: the shape comes across, parameters, per-face materials, voids and hosting do not) or a family ALREADY LOADED, placed at the bounding-box center of each original. In-place copies of one shape ('Casework 1', 'Casework 2'...) are found by comparing their geometry and shown as ONE row; each shape gets one family and, for a loaded family, one rotation angle that the turned copies follow on their own. Select in-place elements first, or run with nothing selected to tick them in a tree of category > shape > copy (search, tri-state ticks, a 3D preview of the highlighted copy, Paste IDs); unticked copies stay out of that shape's run. The window stays open while you work in Revit. The originals are deleted only if you confirm. The model is modified but NOT saved."
+# The picking window is modeless: Revit stays usable (orbit, pan, select) while
+# it is open, so the engine has to outlive the click. Every model change goes
+# through lib/modeless.py's ExternalEvent; see _open_window.
+__persistentengine__ = True
 
 import os
 import re
@@ -11,6 +15,7 @@ import traceback
 from pyrevit import revit
 from slantisui import ui
 import inplace
+import modeless
 import usage
 import working
 
@@ -24,11 +29,18 @@ from System.Windows.Media import VisualTreeHelper
 from System.Windows.Forms import (FolderBrowserDialog, OpenFileDialog,
                                   DialogResult)
 
+clr.AddReference("RevitAPIUI")
+try:
+    from Autodesk.Revit.UI import PreviewControl
+except Exception:       # a Revit without it: the tree still works
+    PreviewControl = None
+
 doc = revit.doc
 uidoc = revit.uidoc
 app = revit.HOST_APP.app
 
 TOOL = u"Replace In-Place"
+KEY = TOOL                     # the modeless registry key: one window at a time
 DOT = u"\u00b7"
 
 
@@ -126,55 +138,89 @@ STEP = 22                      # indent per level, in pixels
 
 _PICK_BODY = u'''
   <Grid>
-    <Grid.RowDefinitions>
-      <RowDefinition Height="Auto"/>
-      <RowDefinition Height="*"/>
-    </Grid.RowDefinitions>
-    <TextBox x:Name="txtFilter" Grid.Row="0" Height="34" Margin="0,0,0,12"
-             ToolTip="Type to filter by category, shape or copy name. The branches with a match open."/>
-    <Border Grid.Row="1" CornerRadius="8" Background="__CARD_BG__"
-            BorderBrush="__CARD_BD__" BorderThickness="1" ClipToBounds="True">
-      <DataGrid x:Name="grid" AutoGenerateColumns="False"
-                HeadersVisibility="None" SelectionMode="Single"
-                CanUserAddRows="False" CanUserDeleteRows="False"
-                CanUserSortColumns="False"
-                CanUserResizeRows="False" CanUserResizeColumns="False">
-        <DataGrid.Columns>
-          <DataGridTemplateColumn Width="*">
-            <DataGridTemplateColumn.CellTemplate>
-              <DataTemplate>
-                <DockPanel Margin="{Binding Pad}" LastChildFill="True">
-                  <Border Tag="chev" DockPanel.Dock="Left" Width="22"
-                          Background="Transparent" Cursor="Hand">
-                    <TextBlock Text="{Binding Chevron}" FontSize="11"
-                               Foreground="__DIM__" HorizontalAlignment="Center"
-                               VerticalAlignment="Center"/>
-                  </Border>
-                  <CheckBox DockPanel.Dock="Left" Style="{StaticResource BrandCheck}"
-                            IsThreeState="False" IsEnabled="{Binding Pickable}"
-                            IsChecked="{Binding Checked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                            VerticalAlignment="Center" Margin="2,0,10,0"/>
-                  <TextBlock Text="{Binding Name}" FontWeight="{Binding NameWeight}"
-                             VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                </DockPanel>
-              </DataTemplate>
-            </DataGridTemplateColumn.CellTemplate>
-          </DataGridTemplateColumn>
-        </DataGrid.Columns>
-      </DataGrid>
-    </Border>
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="11*"/>
+      <ColumnDefinition Width="14"/>
+      <ColumnDefinition Width="9*"/>
+    </Grid.ColumnDefinitions>
+    <Grid Grid.Column="0">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+      </Grid.RowDefinitions>
+      <TextBox x:Name="txtFilter" Grid.Row="0" Height="34" Margin="0,0,0,12"
+               ToolTip="Type to filter by category, shape or copy name. The branches with a match open."/>
+      <Border Grid.Row="1" CornerRadius="8" Background="__CARD_BG__"
+              BorderBrush="__CARD_BD__" BorderThickness="1" ClipToBounds="True">
+        <DataGrid x:Name="grid" AutoGenerateColumns="False"
+                  HeadersVisibility="None" SelectionMode="Single"
+                  CanUserAddRows="False" CanUserDeleteRows="False"
+                  CanUserSortColumns="False"
+                  CanUserResizeRows="False" CanUserResizeColumns="False">
+          <DataGrid.Columns>
+            <DataGridTemplateColumn Width="*">
+              <DataGridTemplateColumn.CellTemplate>
+                <DataTemplate>
+                  <DockPanel Margin="{Binding Pad}" LastChildFill="True">
+                    <Border Tag="chev" DockPanel.Dock="Left" Width="22"
+                            Background="Transparent" Cursor="Hand">
+                      <TextBlock Text="{Binding Chevron}" FontSize="11"
+                                 Foreground="__DIM__" HorizontalAlignment="Center"
+                                 VerticalAlignment="Center"/>
+                    </Border>
+                    <CheckBox DockPanel.Dock="Left" Style="{StaticResource BrandCheck}"
+                              IsThreeState="False" IsEnabled="{Binding Pickable}"
+                              IsChecked="{Binding Checked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                              VerticalAlignment="Center" Margin="2,0,10,0"/>
+                    <TextBlock Text="{Binding Name}" FontWeight="{Binding NameWeight}"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                  </DockPanel>
+                </DataTemplate>
+              </DataGridTemplateColumn.CellTemplate>
+            </DataGridTemplateColumn>
+          </DataGrid.Columns>
+        </DataGrid>
+      </Border>
+    </Grid>
+    <Grid Grid.Column="2">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="*"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+      <Border Grid.Row="0" CornerRadius="8" Background="__CARD_BG__"
+              BorderBrush="__CARD_BD__" BorderThickness="1" ClipToBounds="True">
+        <Grid>
+          <TextBlock x:Name="pvMsg" Text="Pick a shape to preview it" TextWrapping="Wrap"
+                     TextAlignment="Center" VerticalAlignment="Center"
+                     HorizontalAlignment="Center" Margin="24" FontSize="13"
+                     Foreground="__DIM__"/>
+          <Border x:Name="pvHost" Visibility="Collapsed"/>
+        </Grid>
+      </Border>
+      <Grid x:Name="pvStep" Grid.Row="1" Margin="0,10,0,0" Visibility="Collapsed">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <Button x:Name="btnPrev" Grid.Column="0" Content="&lt;" Width="36"
+                Style="{StaticResource BtnGhost}" ToolTip="Previous copy of this shape"/>
+        <TextBlock x:Name="lblStep" Grid.Column="1" TextAlignment="Center"
+                   VerticalAlignment="Center" FontSize="12" Foreground="__MUTED__"
+                   TextTrimming="CharacterEllipsis" Margin="8,0"/>
+        <Button x:Name="btnNext" Grid.Column="2" Content="&gt;" Width="36"
+                Style="{StaticResource BtnGhost}" ToolTip="Next copy of this shape"/>
+      </Grid>
+    </Grid>
   </Grid>
-'''.replace("__CARD_BG__", ui.CARD_BG).replace("__CARD_BD__", ui.CARD_BD) \
-   .replace("__DIM__", ui.TEXT_DIM)
+'''.replace("__CARD_BG__", ui.CARD_BG).replace("__CARD_BD__", ui.CARD_BD)    .replace("__DIM__", ui.TEXT_DIM).replace("__MUTED__", ui.TEXT_MUTED)
 
 _PICK_FOOTER = u'''
   <Grid>
     <TextBlock x:Name="lblCount" VerticalAlignment="Center" Foreground="__MUTED__"
-               FontSize="11.5" TextTrimming="CharacterEllipsis" MaxWidth="250"
+               FontSize="11.5" TextTrimming="CharacterEllipsis" MaxWidth="420"
                HorizontalAlignment="Left"/>
     <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
-      <Button x:Name="btnShow"   Content="Show in model" Style="{StaticResource BtnGhost}" Margin="0,0,8,0"
-              ToolTip="Closes this list and shows the highlighted copy in a 3D view called Replace In-Place, isolated. On a shape with copies, shows them one at a time: press again for the next. Then the list comes back as it was."/>
       <Button x:Name="btnAll"    Content="Select all" Style="{StaticResource BtnGhost}" Margin="0,0,8,0"/>
       <Button x:Name="btnIds"    Content="Paste IDs"  Style="{StaticResource BtnGhost}" Margin="0,0,8,0"
               ToolTip="Replace in-place instances you name by element id instead."/>
@@ -391,27 +437,84 @@ def _chevron_hit(src):
     return None
 
 
-def _pick_units(units, memory, subtitle):
-    """Show the tree once. `memory` keeps the ticks (entry keys), the search
-    text, the open nodes and the highlighted node between openings. Returns
-    ('go', units to run), ('show', unit, entry or None), ('ids', None) or None
-    when cancelled."""
-    win = ui.parse(TOOL, subtitle, _PICK_BODY, _PICK_FOOTER, width=780,
-                   height=580, context=doc.Title)
+def _active(uiapp):
+    """True while the model this window was built for is the active one."""
+    try:
+        return uiapp.ActiveUIDocument.Document.Equals(doc)
+    except Exception:
+        return False
+
+
+def _revalidate(units):
+    """The units that can still run, after the model may have changed while the
+    picking window was open: copies and instances that are gone are dropped.
+    Returns (units, what was left out)."""
+    kept = []
+    lost = []
+    for unit in units:
+        if not inplace.alive(doc, unit.rep.source):
+            lost.append(unit.lead.name)
+            continue
+        keys = set()
+        for entry in unit.entries:
+            live = [fi for fi in entry.instances if inplace.alive(doc, fi)]
+            if not live or not inplace.alive(doc, entry.source):
+                lost.append(entry.name)
+                continue
+            missing = len(entry.instances) - len(live)
+            if missing:
+                entry.instances = live
+                entry.all_count = max(len(live), entry.all_count - missing)
+                lost.append(u"{} ({} instance{})".format(
+                    entry.name, missing, u"" if missing == 1 else u"s"))
+            keys.add(entry.key)
+        if keys:
+            unit.included = keys
+            kept.append(unit)
+    return kept, lost
+
+
+def _open_window(units):
+    """Show the picking tree, modeless, and return at once.
+
+    Left, the tree; right, a PreviewControl of a 3D view called Replace
+    In-Place showing the highlighted copy (a shape shows its representative,
+    with arrows to step through its copies). Revit stays usable: orbit, pan or
+    select in the model while the window is open.
+
+    Everything that writes to the model goes through modeless.run, which hands
+    the job to an ExternalEvent (a click handler of a modeless window has no
+    valid API context): the preview update is one short transaction ("Preview
+    in-place copy"); when the window closes, one job takes the preview view and
+    isolate away and, if Continue was pressed, runs the replacement.
+    """
+    win = ui.parse(TOOL, u"Nothing was selected - tick the shapes or copies to "
+                   u"replace", _PICK_BODY, _PICK_FOOTER, width=1120, height=640,
+                   context=doc.Title)
     grid = win.FindName("grid")
     txt_filter = win.FindName("txtFilter")
     lbl_count = win.FindName("lblCount")
-    btn_show = win.FindName("btnShow")
     btn_all = win.FindName("btnAll")
     btn_ids = win.FindName("btnIds")
     btn_ok = win.FindName("btnOK")
     btn_cancel = win.FindName("btnCancel")
+    pv_msg = win.FindName("pvMsg")
+    pv_host = win.FindName("pvHost")
+    pv_step = win.FindName("pvStep")
+    lbl_step = win.FindName("lblStep")
+    btn_prev = win.FindName("btnPrev")
+    btn_next = win.FindName("btnNext")
 
+    review = inplace.Review(doc)
+    memory = {'ticked': set(), 'expanded': set(), 'shown': {}}
     ticked = memory['ticked']
-    state = {'result': None, 'roots': [], 'col': None}
-    txt_filter.Text = memory.get('search', u'')
+    state = {'go': None, 'roots': [], 'col': None, 'rebuilding': False,
+             'sel_key': None, 'cur': None, 'want': None, 'shown': None,
+             'pending': False, 'closed': False, 'pc': None, 'broken': False}
     total_shapes = len(units)
     total_fams = sum(len(u.placements) for u in units)
+
+    # -- the tree -----------------------------------------------------------
 
     def _visible_leaves():
         out = []
@@ -437,24 +540,171 @@ def _pick_units(units, memory, subtitle):
         item = grid.SelectedItem
         return item.key if item is not None else None
 
+    def _set_busy(busy):
+        for b in (btn_all, btn_ids, btn_cancel, btn_prev, btn_next):
+            b.IsEnabled = not busy
+        if busy:
+            btn_ok.IsEnabled = False
+        else:
+            _update_count()
+
+    # -- the preview pane ---------------------------------------------------
+
+    def _pane(message=None):
+        """Text in the pane, or (message None) the preview itself."""
+        if message is None:
+            pv_msg.Visibility = Visibility.Collapsed
+            pv_host.Visibility = Visibility.Visible
+        else:
+            pv_msg.Text = message
+            pv_msg.Visibility = Visibility.Visible
+            pv_host.Visibility = Visibility.Collapsed
+            pv_step.Visibility = Visibility.Collapsed
+
+    def _dispose_pc():
+        pc = state['pc']
+        state['pc'] = None
+        if pc is None:
+            return
+        try:
+            pv_host.Child = None
+        except Exception:
+            pass
+        try:
+            pc.Dispose()
+        except Exception:
+            pass
+
+    def _mount():
+        """A fresh PreviewControl on the review view. It is recreated after
+        every update instead of trusting it to repaint by itself."""
+        _dispose_pc()
+        pc = PreviewControl(doc, review.view.Id)
+        pv_host.Child = pc
+        state['pc'] = pc
+
+    def _preview_job(uiapp):
+        """Runs in a valid API context (ExternalEvent): frame and isolate the
+        wanted copy in one short transaction, then mount the preview."""
+        state['pending'] = False
+        entry = state['want']
+        if state['closed'] or entry is None or state['broken']:
+            return
+        if entry is state['shown'] and state['pc'] is not None:
+            return
+        if not _active(uiapp):
+            _pane(u"Switch back to this model to preview.")
+            return
+        live = [fi for fi in entry.instances if inplace.alive(doc, fi)]
+        if not live:
+            state['shown'] = None
+            _pane(u"This copy is no longer in the model.")
+            return
+        if PreviewControl is None:
+            state['broken'] = True
+            _pane(u"The 3D preview is not available in this version of Revit. "
+                  u"The list works as usual.")
+            return
+        try:
+            review.show(live)
+        except Exception as err:
+            state['shown'] = None
+            _pane(u"The preview could not be prepared: {}".format(
+                inplace.err_text(err)))
+            return
+        try:
+            _mount()
+        except Exception as err:
+            state['broken'] = True
+            state['shown'] = None
+            _dispose_pc()
+            _pane(u"The 3D preview could not be created here: {}. The list "
+                  u"works as usual.".format(inplace.err_text(err)))
+            return
+        state['shown'] = entry
+        _pane(None)
+        if state['want'] is entry:
+            pv_step.Visibility = Visibility.Visible
+
+    def _request():
+        if state['pending']:
+            return
+        state['pending'] = True
+        modeless.run(_preview_job, doc=None, title=TOOL)
+
+    def _sync_selection():
+        """Point the preview at what the tree highlights."""
+        node = grid.SelectedItem
+        state['sel_key'] = node.key if node is not None else None
+        state['cur'] = None
+        if node is None or node.kind == 'cat':
+            state['want'] = None
+            _pane(u"Pick a shape to preview it")
+            return
+        if node.unit.skip:
+            state['want'] = None
+            _pane(u"Nothing to preview: this one has no solid geometry.")
+            return
+        unit = node.unit
+        steppable = False
+        if node.is_leaf():
+            entry = node.entry
+            label = entry.name
+        else:
+            entries = [p[0] for p in unit.placements]
+            idx = memory['shown'].get(unit.rep.key, 0) % len(entries)
+            entry = entries[idx]
+            steppable = len(entries) > 1
+            label = u"{} {} {} of {}".format(entry.name, DOT, idx + 1, len(entries))
+            state['cur'] = (unit, len(entries))
+        lbl_step.Text = label
+        arrows = Visibility.Visible if steppable else Visibility.Collapsed
+        btn_prev.Visibility = arrows
+        btn_next.Visibility = arrows
+        state['want'] = entry
+        if entry is state['shown'] and state['pc'] is not None:
+            _pane(None)
+            pv_step.Visibility = Visibility.Visible
+            return
+        if state['pc'] is None:
+            _pane(u"Loading the preview...")
+        else:
+            pv_step.Visibility = Visibility.Visible
+        _request()
+
+    def _step(delta):
+        cur = state['cur']
+        if not cur:
+            return
+        unit, n = cur
+        idx = (memory['shown'].get(unit.rep.key, 0) + delta) % n
+        memory['shown'][unit.rep.key] = idx
+        _sync_selection()
+
     def _rebuild():
         """New nodes for the current search, rebound; the highlighted node is
         kept when it is still there."""
-        keep = _selected_key() or memory.get('selected')
-        state['roots'] = _build_tree(units, ticked, txt_filter.Text,
-                                     memory['expanded'])
-        col = ObservableCollection[object]()
-        pick = None
-        for n in _flatten(state['roots']):
-            col.Add(n)
-            if n.key == keep:
-                pick = n
-        state['col'] = col
-        grid.ItemsSource = col
-        if pick is not None:
-            grid.SelectedItem = pick
-            grid.ScrollIntoView(pick)
+        keep = _selected_key() or state['sel_key']
+        state['rebuilding'] = True
+        try:
+            state['roots'] = _build_tree(units, ticked, txt_filter.Text,
+                                         memory['expanded'])
+            col = ObservableCollection[object]()
+            pick = None
+            for n in _flatten(state['roots']):
+                col.Add(n)
+                if n.key == keep:
+                    pick = n
+            state['col'] = col
+            grid.ItemsSource = col
+            if pick is not None:
+                grid.SelectedItem = pick
+                grid.ScrollIntoView(pick)
+        finally:
+            state['rebuilding'] = False
         _update_count()
+        if _selected_key() != state['sel_key']:
+            _sync_selection()
 
     def _toggle(node):
         col = state['col']
@@ -478,6 +728,10 @@ def _pick_units(units, memory, subtitle):
             e.Handled = True
             _toggle(node)
 
+    def on_select(_s, _e):
+        if not state['rebuilding']:
+            _sync_selection()
+
     def on_all(_s, _e):
         # Over what is on screen after the search, and never the rows that
         # cannot be converted.
@@ -497,28 +751,7 @@ def _pick_units(units, memory, subtitle):
         # WPF draws virtualized rows, which would miscount on scroll.
         _update_count()
 
-    def _save_memory():
-        memory['search'] = txt_filter.Text or u''
-        memory['selected'] = _selected_key()
-
-    def on_show(_s, _e):
-        node = grid.SelectedItem
-        if node is None or node.kind == 'cat':
-            lbl_count.Text = u"Pick a shape or a copy to show it."
-            return
-        _save_memory()
-        if node.kind == 'copy':
-            state['result'] = ('show', node.unit, node.entry)
-        elif node.is_leaf():
-            state['result'] = ('show', node.unit, node.entry)
-        else:
-            state['result'] = ('show', node.unit, None)
-        win.Close()
-
-    def on_ids(_s, _e):
-        _save_memory()
-        state['result'] = ('ids', None)
-        win.Close()
+    # -- the ways out -------------------------------------------------------
 
     def on_ok(_s, _e):
         picked = []
@@ -530,49 +763,89 @@ def _pick_units(units, memory, subtitle):
                 picked.append(part)
         if not picked:
             return
-        _save_memory()
-        state['result'] = ('go', picked)
-        win.Close()
+        state['go'] = picked
+        _set_busy(True)
+        win.Close()             # the run starts once the window is gone
+
+    def _ids_job(text):
+        def job(uiapp):
+            try:
+                if not _active(uiapp):
+                    ui.alert(u"Switch back to the model the list was opened in.",
+                             title=TOOL)
+                    return
+                found, skipped = inplace.instances_from_ids(doc, text)
+                if not found:
+                    msg = u"No valid in-place family instances to replace."
+                    if skipped:
+                        msg += u"\n\nSkipped:\n" + u"\n".join(
+                            u"  {} - {}".format(i, r) for i, r in skipped)
+                    ui.alert(msg, title=TOOL, context=doc.Title)
+                    return
+                catalogue = inplace.all_in_place(doc)
+                by_ids = _read_and_group(
+                    inplace.entries_from_instances(found, catalogue))
+                if skipped:
+                    ui.alert(u"{} id(s) skipped: {}".format(
+                        len(skipped), u"; ".join(
+                            u"{} ({})".format(i, r) for i, r in skipped[:8])),
+                        title=TOOL, context=doc.Title)
+                state['go'] = by_ids
+                win.Close()
+            finally:
+                if not state['closed']:
+                    _set_busy(False)
+        return job
+
+    def on_ids(_s, _e):
+        text = ui.ask_for_string(
+            prompt=u"Paste the in-place instance Element IDs "
+                   u"(separated by comma or space):",
+            title=TOOL, context=doc.Title)
+        if text is None or not text.strip():
+            return
+        _set_busy(True)
+        modeless.run(_ids_job(text), doc=None, title=TOOL)
+
+    def _after_close(uiapp):
+        """Once the window is gone: take the preview out of the model, then,
+        if Continue was pressed, run the replacement."""
+        try:
+            review.finish()
+        except Exception:
+            traceback.print_exc()
+        picked = state['go']
+        state['go'] = None
+        if not picked:
+            return
+        if not _active(uiapp):
+            ui.alert(u"Switch back to the model the list was opened in and run "
+                     u"the tool again.", title=TOOL)
+            return
+        _run_chosen(picked)
+
+    def on_closed(_s, _e):
+        # The X, Cancel, Continue and Paste IDs all end here; only the last two
+        # leave a `go` behind, so the X is a Cancel.
+        state['closed'] = True
+        _dispose_pc()          # before the view goes
+        modeless.run(_after_close, doc=None, title=TOOL)
 
     txt_filter.TextChanged += lambda s, e: _rebuild()
     btn_all.Click += on_all
-    btn_show.Click += on_show
     btn_ids.Click += on_ids
     btn_ok.Click += on_ok
     btn_cancel.Click += lambda s, e: win.Close()
+    btn_prev.Click += lambda s, e: _step(-1)
+    btn_next.Click += lambda s, e: _step(1)
     grid.AddHandler(CheckBox.ClickEvent, RoutedEventHandler(on_check), True)
     grid.PreviewMouseLeftButtonDown += on_mouse_down
+    grid.SelectionChanged += on_select
 
     _rebuild()
+    _sync_selection()
     txt_filter.Focus()
-    win.ShowDialog()
-    return state['result']
-
-
-def _show_copy(review, memory, unit, entry):
-    """Show one copy: the one asked for, or, on a shape, the next of its
-    copies, one at a time and wrapping around. The list says which one is
-    showing in its subtitle when it comes back."""
-    entries = [p[0] for p in unit.placements]
-    n = len(entries)
-    if entry is not None:
-        shown = entry
-        idx = None
-    else:
-        idx = (memory['shown'].get(unit.rep.key, -1) + 1) % n
-        shown = entries[idx]
-    try:
-        review.show(shown.instances)
-    except Exception as err:
-        ui.alert(u"Revit could not show it: {}".format(inplace.err_text(err)),
-                 title=TOOL, context=doc.Title)
-        return
-    if idx is not None:
-        memory['shown'][unit.rep.key] = idx
-        memory['status'] = u"Showing {} {} {} of {}".format(shown.name, DOT,
-                                                            idx + 1, n)
-    else:
-        memory['status'] = u"Showing {}".format(shown.name)
+    modeless.show(win, KEY, doc=doc, on_closed=on_closed)
 
 
 # -- The one question -----------------------------------------------------------
@@ -1096,79 +1369,10 @@ def _report(mode, results, skipped, not_run, family_label, angles, asked, delete
 
 # -- Run ---------------------------------------------------------------------------------
 
-def _gather(review):
-    """The units to work on, or None to stop. Selected in-place instances skip
-    the list; otherwise the list shows one row per shape."""
-    catalogue = inplace.all_in_place(doc)
-    selected = inplace.selected_in_place(doc, uidoc)
-    if selected:
-        return _read_and_group(inplace.entries_from_instances(selected, catalogue))
-
-    if not catalogue:
-        ui.alert(u"There is no Model In-Place family in this model.",
-                 title=TOOL, context=doc.Title)
-        return None
-
-    units = _read_and_group(inplace.entries_from_catalogue(catalogue))
-    # The list is a modal window, so Revit cannot navigate while it is open:
-    # "Show in model" closes it, shows a copy, and opens it again with the same
-    # ticks, search and category.
-    memory = {'ticked': set(), 'search': u'', 'expanded': set(), 'selected': None,
-              'shown': {}, 'status': u''}
-    default_sub = u"Nothing was selected - tick the shapes or copies to replace"
-    while True:
-        answer = _pick_units(units, memory, memory['status'] or default_sub)
-        if answer is None:
-            return None
-        action = answer[0]
-        if action == 'show':
-            _show_copy(review, memory, answer[1], answer[2])
-            continue
-        if action == 'ids':
-            text = ui.ask_for_string(
-                prompt=u"Paste the in-place instance Element IDs "
-                       u"(separated by comma or space):",
-                title=TOOL, context=doc.Title)
-            if text is None or not text.strip():
-                continue
-            found, skipped = inplace.instances_from_ids(doc, text)
-            if not found:
-                msg = u"No valid in-place family instances to replace."
-                if skipped:
-                    msg += u"\n\nSkipped:\n" + u"\n".join(
-                        u"  {} - {}".format(i, r) for i, r in skipped)
-                ui.alert(msg, title=TOOL, context=doc.Title)
-                continue
-            by_ids = _read_and_group(inplace.entries_from_instances(found, catalogue))
-            if skipped:
-                ui.alert(u"{} id(s) skipped: {}".format(
-                    len(skipped), u"; ".join(
-                        u"{} ({})".format(i, r) for i, r in skipped[:8])),
-                    title=TOOL, context=doc.Title)
-            return by_ids
-        return answer[1]
-
-
-def _run():
-    if doc is None or doc.IsFamilyDocument:
-        ui.alert(u"Open the project that holds the in-place family and run the "
-                 u"tool from there.", title=TOOL)
-        return None
-    if doc.IsReadOnly:
-        ui.alert(u"This model is read-only, so nothing can be written to it.",
-                 title=TOOL, context=doc.Title)
-        return None
-
-    review = inplace.Review(doc, uidoc)
-    try:
-        picked = _gather(review)
-    finally:
-        # Clear the isolate and go back to the user's view before anything is
-        # placed: the new instances would be hidden by it.
-        review.finish()
-    if not picked:
-        return None
-
+def _convert(picked):
+    """Everything after the list: the one question, the pickers, the conversion,
+    the question about the originals. Returns the outcome for the report, or
+    None when the run stops."""
     skipped = [u for u in picked if u.skip]
     units = [u for u in picked if not u.skip]
     if not units:
@@ -1261,6 +1465,50 @@ def _run():
                           asked, deleted))
     return ('ok', (mode, results, skipped, not_run, family_label, angles,
                    asked, deleted))
+
+
+def _run_chosen(picked):
+    """The replacement for what the modeless list handed over, in the API
+    context of its ExternalEvent: re-check that every copy is still there, then
+    convert and report."""
+    units, lost = _revalidate(picked)
+    if lost:
+        ui.alert(u"Left out, they are no longer in the model: {}.".format(
+            u"; ".join(lost[:8]) + (u"; ..." if len(lost) > 8 else u"")),
+            title=TOOL, context=doc.Title)
+    if not units:
+        return
+    outcome = _convert(units)
+    if outcome is not None:
+        _report(*outcome[1])
+
+
+def _run():
+    if doc is None or doc.IsFamilyDocument:
+        ui.alert(u"Open the project that holds the in-place family and run the "
+                 u"tool from there.", title=TOOL)
+        return None
+    if doc.IsReadOnly:
+        ui.alert(u"This model is read-only, so nothing can be written to it.",
+                 title=TOOL, context=doc.Title)
+        return None
+    # A second click while the list is open brings it to the front.
+    if modeless.focus(KEY, doc=doc):
+        return None
+
+    catalogue = inplace.all_in_place(doc)
+    selected = inplace.selected_in_place(doc, uidoc)
+    if selected:
+        # Selected instances skip the list: nothing to preview, nothing modeless.
+        return _convert(_read_and_group(
+            inplace.entries_from_instances(selected, catalogue)))
+
+    if not catalogue:
+        ui.alert(u"There is no Model In-Place family in this model.",
+                 title=TOOL, context=doc.Title)
+        return None
+    _open_window(_read_and_group(inplace.entries_from_catalogue(catalogue)))
+    return None
 
 
 with usage.tool_run(__file__) as run:
