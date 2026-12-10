@@ -200,7 +200,6 @@ _PICK_BODY = u'''
       <Grid.RowDefinitions>
         <RowDefinition Height="*"/>
         <RowDefinition Height="Auto"/>
-        <RowDefinition Height="Auto"/>
       </Grid.RowDefinitions>
       <Border Grid.Row="0" CornerRadius="8" Background="__CARD_BG__"
               BorderBrush="__CARD_BD__" BorderThickness="1" ClipToBounds="True">
@@ -226,9 +225,6 @@ _PICK_BODY = u'''
         <Button x:Name="btnNext" Grid.Column="2" Content="&gt;" Width="36"
                 Style="{StaticResource BtnGhost}" ToolTip="Next copy of this shape"/>
       </Grid>
-      <Button x:Name="btnSelect" Grid.Row="2" Content="Select in model" Margin="0,8,0,0"
-              Style="{StaticResource BtnGhost}" IsEnabled="False"
-              ToolTip="Selects the highlighted copy in Revit, or every copy of the highlighted shape. The view does not change."/>
     </Grid>
   </Grid>
 '''.replace("__CARD_BG__", ui.CARD_BG).replace("__CARD_BD__", ui.CARD_BD)    .replace("__DIM__", ui.TEXT_DIM).replace("__MUTED__", ui.TEXT_MUTED)
@@ -531,7 +527,6 @@ def _open_window(units):
     lbl_step = win.FindName("lblStep")
     btn_prev = win.FindName("btnPrev")
     btn_next = win.FindName("btnNext")
-    btn_select = win.FindName("btnSelect")
 
     review = inplace.Review(doc)
     memory = {'ticked': set(), 'expanded': set(), 'shown': {}}
@@ -540,7 +535,7 @@ def _open_window(units):
              'sel_key': None, 'cur': None, 'want': None, 'shown': None,
              'closed': False, 'pc': None, 'sel_ids': None,
              't_req': None, 'attempted': None, 't_raise': 0.0, 'raised': False, 'idling': False,
-             'uiapp': HOST_APP.uiapp, 'targets': []}
+             'uiapp': HOST_APP.uiapp}
     total_shapes = len(units)
     total_fams = sum(len(u.placements) for u in units)
 
@@ -831,8 +826,6 @@ def _open_window(units):
         node = grid.SelectedItem
         state['sel_key'] = node.key if node is not None else None
         state['cur'] = None
-        state['targets'] = []
-        btn_select.IsEnabled = False
         if node is None or node.kind == 'cat':
             state['want'] = None
             _pane(u"Pick a shape to preview it")
@@ -856,14 +849,6 @@ def _open_window(units):
             label = u"{} {} {} of {}".format(entry.name, DOT, idx + 1, len(entries))
             state['cur'] = (unit, len(entries))
         lbl_step.Text = label
-        if node.is_leaf():
-            state['targets'] = [node.entry]
-        else:
-            state['targets'] = [p[0] for p in unit.placements]
-        btn_select.IsEnabled = True
-        btn_select.Content = (u"Select in model" if node.is_leaf() else
-                              u"Select all {} copies in model".format(
-                                  len(state['targets'])))
         arrows = Visibility.Visible if steppable else Visibility.Collapsed
         btn_prev.Visibility = arrows
         btn_next.Visibility = arrows
@@ -964,24 +949,6 @@ def _open_window(units):
 
     # -- the ways out -------------------------------------------------------
 
-    def on_select_model(_s, _e):
-        entries = list(state['targets'])
-        if not entries:
-            return
-
-        def job(uiapp):
-            if not _active(uiapp):
-                return
-            ids = List[DB.ElementId]()
-            for entry in entries:
-                for fi in entry.instances:
-                    if inplace.alive(doc, fi):
-                        ids.Add(fi.Id)
-            uiapp.ActiveUIDocument.Selection.SetElementIds(ids)
-            state['sel_ids'] = None      # the person asked for it: closing keeps it
-            _log(u"select in model: {} element(s)".format(ids.Count))
-        modeless.run(job, doc=None, title=TOOL)
-
     def on_ok(_s, _e):
         picked = []
         for unit in units:
@@ -1073,7 +1040,6 @@ def _open_window(units):
     btn_ok.Click += on_ok
     btn_cancel.Click += lambda s, e: win.Close()
     btn_prev.Click += lambda s, e: _step(-1)
-    btn_select.Click += on_select_model
     btn_next.Click += lambda s, e: _step(1)
     grid.AddHandler(CheckBox.ClickEvent, RoutedEventHandler(on_check), True)
     grid.PreviewMouseLeftButtonDown += on_mouse_down
