@@ -5,6 +5,27 @@ All notable changes to Magic Tools are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-10
+
+21 tools: four join the Favorites panel, so All Magic Tools now lists fifteen tools.
+
+### Added
+
+- **Replace In-Place** (Favorites, Actions): replaces in-place family instances with a
+  loadable family already in the model, at the bounding-box center of each one, with a
+  rotation per instance. The instances come from the selection, a list of every in-place
+  instance in the model, or pasted element IDs; the originals are deleted only if you
+  confirm.
+- **In-Place to Loadable** (Favorites, Actions): rebuilds a Model In-Place family as a
+  loadable family (.rfa) from the solids read in the model, as free-form geometry, and
+  places it wherever the in-place family was. Parameters, materials, voids and hosting do
+  not come across. The model is modified but not saved.
+- **Grid Sync** (Favorites, Annotate): copies the 2D extents of the selected grids from the
+  active view to the views you pick, with filters for scope box, placed on a sheet and
+  print set.
+- **Align View Titles** (Favorites, Annotate): puts the view titles of the sheets you pick
+  at the position they have on a reference viewport. Legends are skipped.
+
 ### Fixed
 
 - **Next Sheet** and **Previous Sheet** follow the Project Browser: same folders, same
@@ -135,7 +156,8 @@ Select Same Family was already in 0.0.1; the other 15 tools are new.
   pyRevit loads extensions from: update or delete an older one before installing a new one,
   or every tool shows twice.
 
-[Unreleased]: https://github.com/slantis/magic-tools/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/slantis/magic-tools/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/slantis/magic-tools/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/slantis/magic-tools/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/slantis/magic-tools/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/slantis/magic-tools/compare/v0.1.0...v0.2.0
