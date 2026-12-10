@@ -17,3 +17,14 @@ layout:
   - "--- Model & BIM"
   - Rename Families
   - Replace In-Place
+  - "--- Clean Up"
+  - Scope Boxes
+  - Purge Filters
+  - Purge Templates
+  - Purge Lonely Groups
+  - Manage Filled Regions
+  - Manage Dim Styles
+  - Manage Text Types
+  - Manage Line Styles
+  - Manage Line Patterns
+  - Unplaced Rooms
