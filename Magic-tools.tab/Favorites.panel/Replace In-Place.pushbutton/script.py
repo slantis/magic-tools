@@ -535,7 +535,7 @@ def _open_window(units):
     state = {'go': None, 'roots': [], 'col': None, 'rebuilding': False,
              'sel_key': None, 'cur': None, 'want': None, 'shown': None,
              'closed': False, 'pc': None, 'sel_ids': None,
-             't_req': None, 'attempted': None, 't_raise': 0.0, 'idling': False,
+             't_req': None, 'attempted': None, 't_raise': 0.0, 'raised': False, 'idling': False,
              'uiapp': HOST_APP.uiapp, 'targets': []}
     total_shapes = len(units)
     total_fams = sum(len(u.placements) for u in units)
@@ -725,6 +725,7 @@ def _open_window(units):
         return u"previewed"
 
     def _event_job(uiapp):
+        state['raised'] = False        # the pending raise was served
         _preview_job(uiapp, u"event")
 
     def _on_idle(sender, args):
@@ -767,10 +768,24 @@ def _open_window(units):
             pass
 
     def _raise():
-        state['t_raise'] = time.time()
+        """At most ONE ExternalEvent raise pending: a new one only when the last
+        was served (or failed), or has waited over 5 s with no answer. The job
+        reads `want` when it runs, so one job serves every highlight made
+        meanwhile."""
+        now = time.time()
+        if state['raised'] and now - state['t_raise'] < 5.0:
+            return
+        state['raised'] = True
+        state['t_raise'] = now
         try:
             modeless.run(_event_job, doc=None, title=TOOL)
+            try:
+                size = len(modeless._HANDLER.queue)
+            except Exception:
+                size = -1
+            _log(u"raise: queue {}".format(size))
         except Exception as err:
+            state['raised'] = False
             _log(u"preview request failed: {}".format(inplace.err_text(err)))
 
     def _request():
@@ -791,7 +806,7 @@ def _open_window(units):
                 or entry is state['attempted']):
             return
         now = time.time()
-        if now - state['t_req'] > 1.0 and now - state['t_raise'] > 1.0:
+        if now - state['t_req'] > 1.0 and not state['raised']:
             _log(u"unserved for {} ms: raising again".format(
                 int((now - state['t_req']) * 1000)))
             _raise()
@@ -854,6 +869,11 @@ def _open_window(units):
             pv_step.Visibility = Visibility.Visible
             _log(u"select: {} (already shown)".format(entry.name))
             return
+        # Hypothesis to measure: a mounted PreviewControl (a live Revit view)
+        # keeps Revit from reaching idle, so neither Idling nor the ExternalEvent
+        # runs. Take it down now; the job mounts the new one.
+        _dispose_pc()
+        state['shown'] = None
         _pane(u"Loading {}...".format(entry.name), keep_step=True)
         pv_step.Visibility = Visibility.Visible
         _log(u"select: {} -> request".format(entry.name))
