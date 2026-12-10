@@ -2174,9 +2174,9 @@ class AllTools(ToolPane):
     # "Customize your ribbon" label stays hidden in toolwindow.
     presets = favorites.PRESETS
     foreign = favorites.edition("foreign", True) is not False
-    card_pose = "salem-13-apoyado.png"
+    card_pose = "resting.png"
     card_line = "Every tool, one search"
-    empty_pose = "salem-18-perfil-cabeza-baja.png"
+    empty_pose = "head-down.png"
     pane_groups = groups_from_json()
 
 
