@@ -32,10 +32,14 @@ from System.Collections.Generic import List
 from System.Collections.ObjectModel import ObservableCollection
 from System.ComponentModel import INotifyPropertyChanged, PropertyChangedEventArgs
 from System import TimeSpan
-from System.Windows import FontWeights, RoutedEventHandler, Thickness, Visibility
+from System.Windows import (Clipboard, CornerRadius, FontWeights, GridLength,
+                            GridUnitType, RoutedEventHandler, TextWrapping,
+                            Thickness, VerticalAlignment, Visibility)
 from System.Windows.Threading import DispatcherTimer
-from System.Windows.Controls import CheckBox, DataGridEditingUnit, DataGridRow
-from System.Windows.Media import VisualTreeHelper
+from System.Windows.Controls import (Border, Button, CheckBox, ColumnDefinition,
+                                     DataGridEditingUnit, DataGridRow, Expander,
+                                     Grid, Orientation, StackPanel, TextBlock)
+from System.Windows.Media import BrushConverter, VisualTreeHelper
 from System.Windows.Forms import (FolderBrowserDialog, OpenFileDialog,
                                   DialogResult)
 
@@ -1535,8 +1539,8 @@ def _unit_lines(res, multi, family_label, angle):
     return lines
 
 
-def _report(mode, results, skipped, not_run, family_label, angles, asked, deleted):
-    """Show the one report at the end."""
+def _report_text(mode, results, skipped, not_run, family_label, angles, asked, deleted):
+    """The plain-text report (what Copy as text puts on the clipboard)."""
     total_units = len(results) + len(not_run)
     multi = total_units > 1
     lines = []
@@ -1583,23 +1587,326 @@ def _report(mode, results, skipped, not_run, family_label, angles, asked, delete
             u"",
         ])
     lines.append(u"The model was modified but NOT saved.")
+    return u"\n".join(lines)
 
-    placed = sum(r['counts']['placed'] for r in results)
-    done = sum(1 for r in results if r['ok'])
-    bad = sum(1 for r in results if not r['ok'])
-    warn_n = sum(len(r['warnings']) + len(r['notes']) for r in results)
-    if multi:
-        summary = (u"{} done   |   {} placed   |   {} failed   |   {} skipped"
-                   .format(done, placed, bad, len(skipped)))
-        subtitle = u"Done - review before saving"
-    elif results and results[0]['ok']:
-        summary = u"{} placed   |   {} warning(s)".format(placed, warn_n)
-        subtitle = u"Done - review before saving"
+
+_REPORT_KEY = TOOL + u" report"
+
+_REPORT_BODY = u'''
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
+    <UniformGrid x:Name="tiles" Grid.Row="0" Rows="1" Margin="0,0,0,12"/>
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+      <StackPanel x:Name="rows"/>
+    </ScrollViewer>
+  </Grid>
+'''
+
+_REPORT_FOOTER = u'''
+  <Grid>
+    <TextBlock x:Name="lblStatus" VerticalAlignment="Center" Foreground="__MUTED__"
+               FontSize="11.5" TextTrimming="CharacterEllipsis" MaxWidth="520"
+               HorizontalAlignment="Left"/>
+    <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
+      <Button x:Name="btnCopy"  Content="Copy as text" Style="{StaticResource BtnGhost}" Margin="0,0,8,0"/>
+      <Button x:Name="btnClose" Content="Close" Style="{StaticResource BtnPrimary}"/>
+    </StackPanel>
+  </Grid>
+'''.replace("__MUTED__", ui.TEXT_MUTED)
+
+
+def _brush(hex_color):
+    return BrushConverter().ConvertFromString(hex_color)
+
+
+def _text(text, size=12.5, color=None, bold=False, wrap=True):
+    tb = TextBlock()
+    tb.Text = text
+    tb.FontSize = size
+    tb.Foreground = _brush(color or ui.TEXT)
+    if bold:
+        tb.FontWeight = FontWeights.SemiBold
+    if wrap:
+        tb.TextWrapping = TextWrapping.Wrap
+    return tb
+
+
+def _tile(number, label):
+    box = Border()
+    box.CornerRadius = CornerRadius(8)
+    box.Background = _brush(ui.CARD_BG)
+    box.BorderBrush = _brush(ui.CARD_BD)
+    box.BorderThickness = Thickness(1)
+    box.Padding = Thickness(14, 10, 14, 10)
+    box.Margin = Thickness(0, 0, 8, 0)
+    stack = StackPanel()
+    stack.Children.Add(_text(number, size=22, bold=True, wrap=False))
+    stack.Children.Add(_text(label, size=11.5, color=ui.TEXT_DIM, wrap=False))
+    box.Child = stack
+    return box
+
+
+def _row_card(win, res, multi, family_label, angle, on_select, on_show, on_path):
+    """One shape: mark, what became what, the numbers, Select / Show, and the
+    details folded under it."""
+    unit = res['unit']
+    counts = res['counts']
+    ok = res['ok'] and not res['error']
+    warn = ok and (res['warnings'] or counts['failed'])
+
+    card = Border()
+    card.CornerRadius = CornerRadius(8)
+    card.Background = _brush(ui.CARD_BG)
+    card.BorderBrush = _brush(ui.CARD_BD)
+    card.BorderThickness = Thickness(1)
+    card.Padding = Thickness(14, 12, 14, 12)
+    card.Margin = Thickness(0, 0, 0, 8)
+
+    grid = Grid()
+    for width, kind in ((28, GridUnitType.Pixel), (1, GridUnitType.Star),
+                        (1, GridUnitType.Auto)):
+        col = ColumnDefinition()
+        col.Width = GridLength(width, kind)
+        grid.ColumnDefinitions.Add(col)
+
+    if not ok:
+        glyph, color = u"\u2715", ui.STATUS_BAD
+    elif warn:
+        glyph, color = u"!", ui.STATUS_WARN
     else:
-        summary = u"Failed"
-        subtitle = u"Nothing was replaced"
-    ui.show_report(u"\n".join(lines), title=TOOL, subtitle=subtitle,
-                   summary=summary, width=700, context=doc.Title)
+        glyph, color = u"\u2713", ui.STATUS_OK
+    mark = _text(glyph, size=16, color=color, bold=True, wrap=False)
+    mark.VerticalAlignment = VerticalAlignment.Top
+    Grid.SetColumn(mark, 0)
+    grid.Children.Add(mark)
+
+    names = sorted([e.name for e in unit.entries], key=_natural)
+    head = names[0] if len(names) == 1 else u"{} {} {} copies".format(
+        _shape_head(unit, unit.entries), DOT, len(names))
+    target = res['family_type'] or res['name'] or family_label
+    body = StackPanel()
+    body.Children.Add(_text(u"{}   \u2192   {}".format(head, target or u"(nothing)"),
+                            size=13, bold=True))
+    if ok:
+        bits = [u"{} placed".format(counts['placed'])]
+        if counts['rotated']:
+            bits.append(u"{} turned".format(counts['rotated']))
+        bits.append(u"{} failed".format(counts['failed']))
+        if counts['deleted']:
+            bits.append(u"{} original{} deleted".format(
+                counts['deleted'], u"" if counts['deleted'] == 1 else u"s"))
+        body.Children.Add(_text(u"  {}  ".format(DOT).join(bits), size=12,
+                                color=ui.TEXT_DIM))
+    else:
+        body.Children.Add(_text(res['error'] or u"Nothing was placed.", size=12,
+                                color=ui.STATUS_BAD))
+    if ok and counts['failed']:
+        body.Children.Add(_text(u"{} could not be replaced; their originals stay "
+                                u"in the model.".format(counts['failed']),
+                                size=12, color=ui.STATUS_WARN))
+
+    detail = StackPanel()
+    detail.Margin = Thickness(0, 4, 0, 0)
+    if res['mode'] == 'new' and res['path'] and (res['made'] or res['ok']):
+        line = Grid()
+        c0 = ColumnDefinition()
+        c0.Width = GridLength(1, GridUnitType.Star)
+        c1 = ColumnDefinition()
+        c1.Width = GridLength(1, GridUnitType.Auto)
+        line.ColumnDefinitions.Add(c0)
+        line.ColumnDefinitions.Add(c1)
+        path_text = _text(u"Saved to {}".format(res['path']), size=11.5,
+                          color=ui.TEXT_DIM)
+        Grid.SetColumn(path_text, 0)
+        line.Children.Add(path_text)
+        folder_btn = Button()
+        folder_btn.Content = u"Copy path"
+        folder_btn.ToolTip = u"Copies the path of the saved .rfa."
+        folder_btn.Style = win.TryFindResource("BtnGhost")
+        folder_btn.Margin = Thickness(8, 0, 0, 0)
+        folder_btn.Click += lambda s, e, p=res['path']: on_path(p)
+        Grid.SetColumn(folder_btn, 1)
+        line.Children.Add(folder_btn)
+        detail.Children.Add(line)
+    detail.Children.Add(_text(u"\n".join(_unit_lines(res, multi, family_label, angle)),
+                              size=11, color=ui.TEXT_DIM))
+    exp = Expander()
+    exp.Header = u"Details"
+    exp.Margin = Thickness(0, 6, 0, 0)
+    exp.Content = detail
+    body.Children.Add(exp)
+    Grid.SetColumn(body, 1)
+    grid.Children.Add(body)
+
+    if res['new_ids']:
+        btns = StackPanel()
+        btns.Orientation = Orientation.Horizontal
+        btns.VerticalAlignment = VerticalAlignment.Top
+        btns.Margin = Thickness(12, 0, 0, 0)
+        for label, handler, tip in (
+                (u"Select", on_select, u"Selects the new instances in the model."),
+                (u"Show", on_show, u"Selects them and zooms the active view to "
+                                   u"them, if that view can show them.")):
+            b = Button()
+            b.Content = label
+            b.ToolTip = tip
+            b.Style = win.TryFindResource("BtnGhost")
+            b.Margin = Thickness(0, 0, 6, 0)
+            b.Click += lambda s, e, h=handler, r=res: h(r)
+            btns.Children.Add(b)
+        Grid.SetColumn(btns, 2)
+        grid.Children.Add(btns)
+    card.Child = grid
+    return card
+
+
+def _report(mode, results, skipped, not_run, family_label, angles, asked, deleted):
+    """The report: summary numbers, one card per shape (Select / Show on the new
+    instances, details folded), a copy-as-text. A MODELESS window, so Select and
+    Show can reach Revit through the same ExternalEvent path as the picking
+    window; a modal one opened in this callback could not."""
+    text = _report_text(mode, results, skipped, not_run, family_label, angles,
+                        asked, deleted)
+    total_units = len(results) + len(not_run)
+    multi = total_units > 1
+    placed = sum(r['counts']['placed'] for r in results)
+    done = sum(1 for r in results if r['ok'] and not r['error'])
+    bad_shapes = sum(1 for r in results if not (r['ok'] and not r['error']))
+    failed_inst = sum(r['counts']['failed'] for r in results)
+    if mode == 'new':
+        fams = sum(1 for r in results if r['ok'] and not r['error'])
+        fam_label = u"families created"
+    else:
+        fams = 1 if placed else 0
+        fam_label = u"family used"
+    subtitle = (u"Done - review before saving" if done else
+                u"Nothing was replaced")
+
+    modeless.close(_REPORT_KEY)
+    win = ui.parse(TOOL, subtitle, _REPORT_BODY, _REPORT_FOOTER, width=880,
+                   height=640, context=doc.Title)
+    tiles = win.FindName("tiles")
+    rows = win.FindName("rows")
+    lbl_status = win.FindName("lblStatus")
+
+    tiles.Children.Add(_tile(u"{} of {}".format(done, total_units), u"shapes converted"))
+    tiles.Children.Add(_tile(u"{}".format(fams), fam_label))
+    tiles.Children.Add(_tile(u"{}".format(placed), u"instances placed"))
+    tiles.Children.Add(_tile(u"{}".format(failed_inst + bad_shapes), u"failed"))
+
+    def _status(message):
+        lbl_status.Text = message
+
+    def _ids_job(res, zoom):
+        def job(uiapp):
+            try:
+                uidoc_now = uiapp.ActiveUIDocument
+                if uidoc_now is None or not uidoc_now.Document.Equals(doc):
+                    _status(u"Switch back to this model first.")
+                    return
+                ids = List[DB.ElementId]()
+                for eid in res['new_ids']:
+                    if doc.GetElement(eid) is not None:
+                        ids.Add(eid)
+                if ids.Count == 0:
+                    _status(u"Those instances are no longer in the model.")
+                    return
+                uidoc_now.Selection.SetElementIds(ids)
+                if not zoom:
+                    _status(u"Selected {} new instance(s).".format(ids.Count))
+                    return
+                _status(_zoom_to(uidoc_now, ids))
+            except Exception as err:
+                _status(u"Could not do that: {}".format(inplace.err_text(err)))
+        return job
+
+    def on_select(res):
+        modeless.run(_ids_job(res, False), doc=None, title=TOOL)
+
+    def on_show(res):
+        modeless.run(_ids_job(res, True), doc=None, title=TOOL)
+
+    def on_path(path):
+        try:
+            Clipboard.SetText(path)
+            _status(u"Path copied.")
+        except Exception as err:
+            _status(u"Could not copy: {}".format(inplace.err_text(err)))
+
+    for i, res in enumerate(results):
+        rows.Children.Add(_row_card(win, res, multi, family_label,
+                                    angles.get(res['unit'].rep.key, 0.0),
+                                    on_select, on_show, on_path))
+
+    notes = []
+    if not_run:
+        notes.append(u"Stopped before: " + u"; ".join(u.lead.name for u in not_run))
+    if skipped:
+        notes.append(u"Skipped: " + u"; ".join(
+            u"{} ({})".format(u.rep.name, u.skip) for u in skipped))
+    if placed and not deleted:
+        notes.append(u"The originals were kept: the new instances sit on top of "
+                     u"the in-place ones." if asked else
+                     u"The originals were not asked about.")
+    if mode == 'new':
+        notes.append(u"Not carried over: parameters, dimensions, per-face "
+                     u"materials, voids that cut other elements, hosting.")
+    else:
+        notes.append(u"Positions are matched by bounding-box center; check turned "
+                     u"or asymmetric copies against the originals.")
+    notes.append(u"The model was modified but NOT saved.")
+    for line in notes:
+        rows.Children.Add(_text(line, size=11.5, color=ui.TEXT_DIM))
+
+    def on_copy(_s, _e):
+        try:
+            Clipboard.SetText(text)
+            _status(u"Report copied as text.")
+        except Exception as err:
+            _status(u"Could not copy: {}".format(inplace.err_text(err)))
+
+    win.FindName("btnCopy").Click += on_copy
+    win.FindName("btnClose").Click += lambda s, e: win.Close()
+    modeless.show(win, _REPORT_KEY, doc=doc)
+
+
+def _zoom_to(uidoc_now, ids):
+    """Select `ids` and zoom the ACTIVE view to them when it can show them;
+    returns the status line. The view is never changed."""
+    view = uidoc_now.ActiveView
+    uidoc_now.Selection.SetElementIds(ids)
+    try:
+        seen = DB.FilteredElementCollector(doc, view.Id).WherePasses(
+            DB.ElementIdSetFilter(ids)).ToElementIds()
+    except Exception:
+        seen = None
+    if seen is None or seen.Count == 0:
+        return (u"Selected {}, but the active view ({}) does not show them. "
+                u"Open a view that does.".format(ids.Count, inplace.name_of(view)))
+    lo = hi = None
+    for eid in seen:
+        bb = doc.GetElement(eid).get_BoundingBox(None)
+        if bb is None:
+            continue
+        if lo is None:
+            lo = [bb.Min.X, bb.Min.Y, bb.Min.Z]
+            hi = [bb.Max.X, bb.Max.Y, bb.Max.Z]
+        else:
+            lo = [min(lo[i], v) for i, v in enumerate((bb.Min.X, bb.Min.Y, bb.Min.Z))]
+            hi = [max(hi[i], v) for i, v in enumerate((bb.Max.X, bb.Max.Y, bb.Max.Z))]
+    if lo is None:
+        return u"Selected {}.".format(ids.Count)
+    for uv in uidoc_now.GetOpenUIViews():
+        if uv.ViewId.Equals(view.Id):
+            pad = 1.0
+            uv.ZoomAndCenterRectangle(DB.XYZ(lo[0] - pad, lo[1] - pad, lo[2] - pad),
+                                      DB.XYZ(hi[0] + pad, hi[1] + pad, hi[2] + pad))
+            return u"Selected {} and zoomed {} to them.".format(
+                ids.Count, inplace.name_of(view))
+    return u"Selected {}; the active view is not open to zoom.".format(ids.Count)
 
 
 # -- Run ---------------------------------------------------------------------------------

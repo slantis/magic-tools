@@ -746,7 +746,9 @@ def _new_result(unit):
             'notes': [], 'warnings': [],
             'counts': {'placed': 0, 'failed': 0, 'rotated': 0, 'deleted': 0,
                        'family_purged': 0},
-            'replaced': []}
+            'replaced': [],
+            'new_ids': [],            # the new instances, for the report's Select / Show
+            'family_type': u''}
 
 
 def _rotate_at(doc, element_id, point, angle):
@@ -837,6 +839,7 @@ def _place_new(doc, unit, new_family, res):
     if not symbol_ids:
         raise Exception(u"The loaded family came in without a single type.")
     symbol = doc.GetElement(symbol_ids[0])
+    res['family_type'] = u"{} : {}".format(name_of(new_family), name_of(symbol))
 
     targets, warn = unit_targets(unit)
     res['warnings'].extend(warn)
@@ -857,6 +860,7 @@ def _place_new(doc, unit, new_family, res):
                     counts['rotated'] += 1
                 counts['placed'] += 1
                 res['replaced'].append((tg.entry, tg.fi.Id))
+                res['new_ids'].append(new_inst.Id)
                 if not tg.oriented:
                     res['warnings'].append(
                         u"Element {} had a different bounding box - it was "
@@ -942,6 +946,7 @@ def convert_new(doc, app, unit, new_name, folder, template, keep_category):
             res['counts']['placed'] = 0
             res['counts']['rotated'] = 0
             res['replaced'] = []
+            res['new_ids'] = []
             res['error'] = (u"The .rfa was saved and loaded, but the placing "
                             u"rolled back: {}".format(err_text(err)))
             res['trace'] = to_text(traceback.format_exc())
@@ -952,6 +957,7 @@ def convert_new(doc, app, unit, new_name, folder, template, keep_category):
         res['ok'] = False
         res['counts']['placed'] = 0
         res['replaced'] = []
+        res['new_ids'] = []
         res['error'] = u"Unexpected error: {}".format(err_text(err))
         res['trace'] = to_text(traceback.format_exc())
     return res
@@ -1035,7 +1041,7 @@ def convert_existing(doc, unit, symbol, group_degrees, calib):
                     continue
                 total = base + tg.turn
                 try:
-                    _place_centered(doc, symbol, center, total, calib)
+                    new_inst = _place_centered(doc, symbol, center, total, calib)
                 except Exception as err:
                     counts['failed'] += 1
                     res['warnings'].append(u"Element {} could not be replaced: {}"
@@ -1045,6 +1051,7 @@ def convert_existing(doc, unit, symbol, group_degrees, calib):
                 if abs(total) > 1e-9:
                     counts['rotated'] += 1
                 res['replaced'].append((tg.entry, tg.fi.Id))
+                res['new_ids'].append(new_inst.Id)
                 if not tg.oriented:
                     res['warnings'].append(
                         u"Element {} had a different bounding box from the rest "
@@ -1064,6 +1071,7 @@ def convert_existing(doc, unit, symbol, group_degrees, calib):
         counts['placed'] = 0
         counts['rotated'] = 0
         res['replaced'] = []
+        res['new_ids'] = []
         res['error'] = (u"Nothing was placed, the unit rolled back: {}"
                         .format(err_text(err)))
         res['trace'] = to_text(traceback.format_exc())
@@ -1087,6 +1095,7 @@ def delete_originals(doc, res):
             if not ids:
                 continue
             deleted_here = 0
+            fam_id = entry.family.Id      # read before the family can go
             for eid in ids:
                 try:
                     doc.Delete(eid)
@@ -1097,13 +1106,25 @@ def delete_originals(doc, res):
                         u"Element {} could not be deleted - the new instance is "
                         u"sitting on top of it.".format(id_val(eid)))
             if deleted_here == entry.all_count:
+                # Deleting the last instance of an in-place family can take the
+                # family with it (it has no life without its element). Asking
+                # Revit to delete it again then raised, and the report said it
+                # was "still in the model" when it had already gone. Look first.
                 try:
-                    doc.Delete(entry.family.Id)
-                    counts['family_purged'] += 1
+                    still = doc.GetElement(fam_id) is not None
                 except Exception:
+                    still = False
+                if not still:
+                    counts['family_purged'] += 1
+                    continue
+                try:
+                    doc.Delete(fam_id)
+                    counts['family_purged'] += 1
+                except Exception as err:
                     res['warnings'].append(
-                        u"The in-place family '{}' is still in the model - "
-                        u"purge it by hand.".format(entry.name))
+                        u"The in-place family '{}' is still in the model, Revit "
+                        u"would not delete it ({}) - purge it by hand."
+                        .format(entry.name, err_text(err)))
         t.Commit()
     except Exception as err:
         if t.HasStarted() and not t.HasEnded():
