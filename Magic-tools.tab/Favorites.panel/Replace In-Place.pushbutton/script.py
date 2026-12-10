@@ -12,7 +12,7 @@ import os
 import re
 import traceback
 
-from pyrevit import revit
+from pyrevit import DB, revit
 from slantisui import ui
 import inplace
 import modeless
@@ -27,6 +27,7 @@ import working
 
 import clr
 clr.AddReference("System.Windows.Forms")
+from System.Collections.Generic import List
 from System.Collections.ObjectModel import ObservableCollection
 from System.ComponentModel import INotifyPropertyChanged, PropertyChangedEventArgs
 from System.Windows import FontWeights, RoutedEventHandler, Thickness, Visibility
@@ -525,7 +526,7 @@ def _open_window(units):
     ticked = memory['ticked']
     state = {'go': None, 'roots': [], 'col': None, 'rebuilding': False,
              'sel_key': None, 'cur': None, 'want': None, 'shown': None,
-             'closed': False, 'pc': None}
+             'closed': False, 'pc': None, 'sel_ids': None}
     total_shapes = len(units)
     total_fams = sum(len(u.placements) for u in units)
 
@@ -614,6 +615,33 @@ def _open_window(units):
         except Exception:
             pass
 
+    def _select(uiapp, live):
+        """Select the previewed copy in Revit so it reads as "this one". The
+        ids are remembered to undo this on close."""
+        try:
+            ids = List[DB.ElementId]()
+            for fi in live:
+                ids.Add(fi.Id)
+            uiapp.ActiveUIDocument.Selection.SetElementIds(ids)
+            state['sel_ids'] = set(inplace.id_val(fi.Id) for fi in live)
+        except Exception as err:
+            _log(u"select in Revit failed: {}".format(inplace.err_text(err)))
+
+    def _unselect(uiapp):
+        """On close: drop the selection only while it is still exactly the last
+        previewed copy; anything the person picked since is left alone."""
+        mine = state['sel_ids']
+        state['sel_ids'] = None
+        if not mine:
+            return
+        try:
+            sel = uiapp.ActiveUIDocument.Selection
+            now = set(inplace.id_val(i) for i in sel.GetElementIds())
+            if now == mine:
+                sel.SetElementIds(List[DB.ElementId]())
+        except Exception:
+            pass
+
     def _preview_job(uiapp):
         """Runs in a valid API context (ExternalEvent): frame and paint the
         LATEST wanted copy in one short transaction, then mount the preview.
@@ -647,6 +675,7 @@ def _open_window(units):
                         _pane(u"The preview could not be prepared: {}".format(
                             inplace.err_text(err)))
                     else:
+                        _select(uiapp, live)
                         try:
                             _mount()
                         except Exception as err:
@@ -869,6 +898,8 @@ def _open_window(units):
     def _after_close(uiapp):
         """Once the window is gone: take the preview out of the model, then,
         if Continue was pressed, run the replacement."""
+        if _active(uiapp):
+            _unselect(uiapp)
         try:
             review.finish()
         except Exception:
