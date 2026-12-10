@@ -15,9 +15,9 @@
 Open source [pyRevit](https://github.com/pyrevitlabs/pyRevit) tools for Autodesk Revit,
 made by [/slantis](https://github.com/slantis).
 
-21 tools for view templates, filters, overrides, sheets, view titles, grids, rooms,
+20 tools for view templates, filters, overrides, sheets, view titles, grids, rooms,
 in-place families and selection, plus **All Magic Tools**, a searchable window for the
-fifteen Favorites tools: star the ones you want on the ribbon. Requires pyRevit and Revit 2022 or later.
+fourteen Favorites tools: star the ones you want on the ribbon. Requires pyRevit and Revit 2022 or later.
 
 **Quick install**, with pyRevit already installed:
 
@@ -55,7 +55,7 @@ All Magic Tools and cannot be starred.
 
 | Group | Tool | What it does |
 |---|---|---|
-| | **All Magic Tools** | A searchable window for the fifteen Favorites tools, grouped by what they are for, with a description of each one before you run it. Star a tool to put it on the ribbon's Favorites panel; unstar it to take it off. Revit keeps working while the window is open. |
+| | **All Magic Tools** | A searchable window for the fourteen Favorites tools, grouped by what they are for, with a description of each one before you run it. Star a tool to put it on the ribbon's Favorites panel; unstar it to take it off. Revit keeps working while the window is open. |
 | Navigation | **Next Sheet** | Goes to the next sheet in Project Browser order. Wraps around from the last sheet to the first. |
 | Navigation | **Parent Sheet** | Goes to the sheet where the active view is placed as a viewport. |
 | Navigation | **Previous Sheet** | Goes to the previous sheet in Project Browser order. Wraps around from the first sheet to the last. |
@@ -65,14 +65,13 @@ All Magic Tools and cannot be starred.
 
 ### Favorites panel
 
-These fifteen tools live in the Favorites panel, grouped as below. Star them in **All Magic
+These fourteen tools live in the Favorites panel, grouped as below. Star them in **All Magic
 Tools** to show them on the ribbon.
 
 | Group | Tool | What it does |
 |---|---|---|
 | Actions | **Rename Families** | Cleans up family and type names in bulk, in one window, with seven rules you can stack or use alone: remove or replace text, add a prefix or suffix, trim characters off either end, and change case (Title Case or UPPERCASE). A tree of your categories, families and types previews every resulting name live. Nothing is written until you confirm a review that lists every change and what will not be renamed and why. Name clashes are flagged and never written. Acronyms that stay uppercase in Title Case (ADA, MEP, RCP...) come from an editable list. |
-| Actions | **Replace In-Place** | Replaces in-place family instances with a loadable family that is already in the model, at the same position. Take the instances from the selection, from a list of every in-place instance in the model, or from pasted element IDs, then pick the target family and type. Each new instance lands on the bounding-box center of the one it replaces, you can set a rotation per instance, and the originals are deleted only if you confirm. |
-| Actions | **In-Place to Loadable** | Rebuilds a Model In-Place family as a loadable family (.rfa) and places it wherever the in-place one was. The Revit API cannot open an in-place family, so its solids are read from the model and rebuilt as free-form geometry: the shape comes across, parameters, materials, voids and hosting do not. Copies that were rotated or mirrored are flagged in the report. The model is modified but not saved. |
+| Actions | **Replace In-Place** | Replaces Model In-Place families with loadable ones. Take the instances from the selection, or from a list with one row per shape: in-place copies of the same shape (Casework 1, Casework 2...) are compared vertex by vertex and shown as one row, with search, a category filter, Show in model (a 3D view called Replace In-Place, one copy at a time) and Paste IDs. Then choose: make a NEW family from the geometry (a loadable .rfa, one per shape, built from free-form solids: the shape comes across, parameters, per-face materials, voids and hosting do not), or use a family ALREADY LOADED, placed at the bounding-box center of each original with one rotation per shape that turned copies follow on their own. The originals are deleted only if you confirm; the model is modified but not saved. |
 | Analysis | **Inspect Model Overrides** | Finds the views that carry local element-level overrides or hidden elements, the stray ones a view template does not control. Pick the views by hand, narrow them to a print set, or keep only the views placed on sheets. A sortable grid shows the counts; double-click a row to open that view. |
 | Analysis | **Inspect View Overrides** | Lists every element in the active view that has an element-level graphic override (Override Graphics in View > By Element) or is hidden in view (Hide in View > Element). From the grid you can select or show them, edit their overrides (color, weight, halftone, transparency, patterns), copy the overrides of another element, or clear overrides and unhide in one step. Category, filter and Visibility/Graphics overrides are not shown. |
 | Analysis | **Inspect Element Graphics** | Select (or pick) one element and see everything that affects how it looks in the active view: element override, element hide, category override, category hide, the view filters it matches, and filter visibility off. Applies the precedence Revit uses and marks which source wins for each property (color, halftone, transparency, patterns): Element > Filter > Category > Default. |
@@ -90,7 +89,7 @@ Tools** to show them on the ribbon.
 
 Favorites starts with five tools starred: View Template Manager, Goodbye Filter, Rename
 Families, Inspect Element Graphics and Print Set Manager. Open **All Magic Tools**, star or
-unstar any of the fifteen tools, and the Favorites panel follows. Your stars are saved per Windows user in
+unstar any of the fourteen tools, and the Favorites panel follows. Your stars are saved per Windows user in
 `%APPDATA%\pyRevit\_magictools_os_favorites.json`.
 
 ## Install

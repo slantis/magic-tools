@@ -7,19 +7,21 @@ All notable changes to Magic Tools are listed here. The format follows
 
 ## [0.4.0] - 2026-12-10
 
-21 tools: four join the Favorites panel, so All Magic Tools now lists fifteen tools.
+20 tools: three join the Favorites panel, so All Magic Tools now lists fourteen tools.
 
 ### Added
 
-- **Replace In-Place** (Favorites, Actions): replaces in-place family instances with a
-  loadable family already in the model, at the bounding-box center of each one, with a
-  rotation per instance. The instances come from the selection, a list of every in-place
-  instance in the model, or pasted element IDs; the originals are deleted only if you
-  confirm.
-- **In-Place to Loadable** (Favorites, Actions): rebuilds a Model In-Place family as a
-  loadable family (.rfa) from the solids read in the model, as free-form geometry, and
-  places it wherever the in-place family was. Parameters, materials, voids and hosting do
-  not come across. The model is modified but not saved.
+- **Replace In-Place** (Favorites, Actions): replaces Model In-Place families with loadable
+  ones. The instances come from the selection, or from a list with one row per shape:
+  in-place copies of one shape (Casework 1, Casework 2...) are matched by their geometry
+  and shown as one row, with search, a category filter, Paste IDs and Show in model (a 3D
+  view called Replace In-Place, one copy at a time). Then pick the path. A new family: one
+  loadable family (.rfa) per shape, rebuilt from the solids read in the model as free-form
+  geometry, placed on every copy at its own position and turn; parameters, per-face
+  materials, voids and hosting do not come across. A family already loaded: you pick the
+  family and type and one rotation per shape, each copy goes at the bounding-box center of
+  its original and turned copies follow on their own. The originals are deleted only if you
+  confirm, one undo step per shape, and the model is modified but not saved.
 - **Grid Sync** (Favorites, Annotate): copies the 2D extents of the selected grids from the
   active view to the views you pick, with filters for scope box, placed on a sheet and
   print set.

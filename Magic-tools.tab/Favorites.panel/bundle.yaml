@@ -3,7 +3,6 @@
 layout:
   - Rename Families
   - Replace In-Place
-  - In-Place to Loadable
   - "--- Analysis"
   - Inspect Model Overrides
   - Inspect View Overrides

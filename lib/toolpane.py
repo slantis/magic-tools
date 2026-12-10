@@ -2235,7 +2235,6 @@ class CleanUpPane(ToolPane):
                            "Analyze and Delete Line Patterns",
                            "Search and Merge Line Patterns"]),
         ("Audit", ["Replace In-Place",
-                   "In-Place to Loadable",
                    "Audit Ref Planes",
                    "Unplaced Rooms",
                    Head("Links"),
