@@ -135,36 +135,50 @@ def source_curve(grid, source_view):
     except Exception:
         return md or vs
 
-def clamp_curve_to_3d(src_curve, grid, target_view):
-    model_curves = grid.GetCurvesInView(DatumExtentType.Model, target_view)
-    if not model_curves or model_curves.Count == 0:
-        return src_curve
-    mc        = model_curves[0]
-    direction = mc.Direction.Normalize()
-    origin    = mc.GetEndPoint(0)
+def _along(src_curve, line, clamp):
+    """`src_curve` laid on `line` (the grid as the target view holds it): each
+    end projected onto that line, so it sits in the target's plane. With
+    `clamp`, the ends are also kept inside `line`'s own length."""
+    direction = line.Direction.Normalize()
+    origin    = line.GetEndPoint(0)
 
     def proj(pt):
         return (pt - origin).DotProduct(direction)
 
-    lo = min(proj(mc.GetEndPoint(0)), proj(mc.GetEndPoint(1)))
-    hi = max(proj(mc.GetEndPoint(0)), proj(mc.GetEndPoint(1)))
-    c0 = max(lo, min(hi, proj(src_curve.GetEndPoint(0))))
-    c1 = max(lo, min(hi, proj(src_curve.GetEndPoint(1))))
-    if abs(c1 - c0) < 1e-6:
-        c0, c1 = lo, hi
+    c0 = proj(src_curve.GetEndPoint(0))
+    c1 = proj(src_curve.GetEndPoint(1))
+    if clamp:
+        lo = min(proj(line.GetEndPoint(0)), proj(line.GetEndPoint(1)))
+        hi = max(proj(line.GetEndPoint(0)), proj(line.GetEndPoint(1)))
+        c0 = max(lo, min(hi, c0))
+        c1 = max(lo, min(hi, c1))
+        if abs(c1 - c0) < 1e-6:
+            c0, c1 = lo, hi
     return Line.CreateBound(origin + direction.Multiply(c0),
                             origin + direction.Multiply(c1))
 
 def copy_2d_extents(src, grid, target_view):
-    """Draw `grid` in `target_view` along `src` (from source_curve), clamped
-    to the grid's 3D extents there. Returns (ok, message, clamped)."""
+    """Set both ends of `grid` to 2D in `target_view` and draw it along `src`
+    (from source_curve), same ends as the source, even past the grid's 3D
+    extents (a 2D extent may reach beyond them, and the source's often does).
+    Only if Revit refuses that line is it pulled back inside the 3D extents.
+    Returns (ok, message, clamped)."""
     try:
-        safe = clamp_curve_to_3d(src, grid, target_view)
-        clamped = abs(src.Length - safe.Length) > 1e-6
         grid.SetDatumExtentType(DatumEnds.End0, target_view, DatumExtentType.ViewSpecific)
         grid.SetDatumExtentType(DatumEnds.End1, target_view, DatumExtentType.ViewSpecific)
-        grid.SetCurveInView(DatumExtentType.ViewSpecific, target_view, safe)
-        return True, "", clamped
+        line = (_first_curve(grid, DatumExtentType.ViewSpecific, target_view)
+                or _first_curve(grid, DatumExtentType.Model, target_view))
+        if line is None:
+            return False, "the grid has no line in this view", False
+        try:
+            grid.SetCurveInView(DatumExtentType.ViewSpecific, target_view,
+                                _along(src, line, False))
+            return True, "", False
+        except Exception:
+            model = _first_curve(grid, DatumExtentType.Model, target_view) or line
+            grid.SetCurveInView(DatumExtentType.ViewSpecific, target_view,
+                                _along(src, model, True))
+            return True, "", True
     except Exception as ex:
         return False, str(ex), False
 
