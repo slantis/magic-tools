@@ -26,6 +26,8 @@ pyrevit configs autoupdate enable
 8. [Without git: the ZIP](#8-without-git-the-zip)
 9. [For IT: every computer in the office](#9-for-it-every-computer-in-the-office)
 10. [Common problems](#10-common-problems)
+11. [Good to know: Replace In-Place and dimensions](#good-to-know-replace-in-place-and-dimensions)
+12. [Tell us](#tell-us)
 
 ## 1. What you need
 
@@ -97,6 +99,8 @@ pyrevit configs autoupdate enable
 ```
 
 The install in step 4 does **not** turn on automatic updates by itself; this line does.
+**Installed Magic Tools before, without this line?** Run just this line once: there is no
+need to install again.
 From now on, pyRevit checks for a new version of its extensions, Magic Tools included,
 every time Revit starts, and installs it.
 
@@ -215,7 +219,15 @@ This happens after installing both with git and with the ZIP, or over an older c
 - Updates happen when Revit **starts**: restart Revit.
 - A ZIP install never updates itself. Reinstall with git (step 4) to get updates.
 
-### Something else
+## Good to know: Replace In-Place and dimensions
 
+When **Replace In-Place** deletes the original in-place family, the dimensions attached to
+it go too (Revit warns you first). They are not moved to the new family: dimension it
+again by hand.
+
+## Tell us
+
+Magic Tools is open source and gets new tools often, so your feedback shapes it: bugs,
+an install step that was not clear, automatic updates that did not arrive.
 [Open an issue](https://github.com/slantis/magic-tools/issues/new/choose) with the tool,
 what happened, and your Magic Tools, Revit and pyRevit versions.
