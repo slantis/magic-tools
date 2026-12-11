@@ -32,7 +32,8 @@ NOON = DAY + 12 * 3600
 
 # The tool names the server whitelist has to hold: the folder name of every
 # .pushbutton. A new tool makes test_known_tools fail on purpose: add its name
-# to the server whitelist (see ADDING A TOOL in lib/telemetry.py), then here.
+# here. The server whitelist follows by itself when the release tag is pushed
+# (telemetry-whitelist.yml; see ADDING A TOOL in lib/telemetry.py).
 KNOWN_TOOLS = sorted([
     'All Magic Tools', 'Clean Explode CAD', 'Cloud Manager', 'Create Type Filter', 'Find Room',
     'Goodbye Filter', 'Inspect Element Graphics', 'Inspect Model Overrides',
