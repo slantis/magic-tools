@@ -5,10 +5,9 @@ All notable changes to Magic Tools are listed here. The format follows
 
 ## [Unreleased]
 
-## [0.5.0] - 2026-12-11
+## [0.4.0] - 2026-12-11
 
-30 tools: thirteen join the Favorites panel, so All Magic Tools now lists twenty-four
-tools, ten of them a new Clean Up group.
+20 tools: three join the Favorites panel, so All Magic Tools now lists fourteen tools.
 
 ### Added
 
@@ -32,22 +31,11 @@ tools, ten of them a new Clean Up group.
   or scope box), the same spot on the sheet relative to its titleblock, and the title and
   north arrow where the reference has them. Compare previews every change; Apply is one
   undo step.
-- **Scope Boxes**, **Purge Filters**, **Purge Templates** and **Purge Lonely Groups**
-  (Favorites, Clean Up): delete the scope boxes, view filters and view templates nothing
-  uses, and ungroup the groups with a single instance, each after you confirm.
-- **Manage Filled Regions**, **Manage Dim Styles**, **Manage Text Types**, **Manage Line
-  Styles** and **Manage Line Patterns** (Favorites, Clean Up): list every type, style or
-  pattern with its usage, flag the ones that look the same, delete the unused ones and
-  merge the ones you pick into the one you keep. Elements inside groups are never edited:
-  the tools point you to those groups. They share `lib/groupreport.py` for that report.
-- **Unplaced Rooms** (Favorites, Clean Up): lists the unplaced and not enclosed rooms and
-  selects the ones you pick.
 
 ### Changed
 
 - All Magic Tools and the Favorites panel use the groups of Magic Tools 2.0:
-  Documentation, Views & Graphics, and Model & BIM, plus Clean Up, which has its own
-  window instead of a chip.
+  Documentation, Views & Graphics, and Model & BIM.
 
 ### Fixed
 
@@ -182,8 +170,8 @@ Select Same Family was already in 0.0.1; the other 15 tools are new.
   pyRevit loads extensions from: update or delete an older one before installing a new one,
   or every tool shows twice.
 
-[Unreleased]: https://github.com/slantis/magic-tools/compare/v0.5.0...HEAD
-[0.5.0]: https://github.com/slantis/magic-tools/compare/v0.3.0...v0.5.0
+[Unreleased]: https://github.com/slantis/magic-tools/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/slantis/magic-tools/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/slantis/magic-tools/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/slantis/magic-tools/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/slantis/magic-tools/compare/v0.1.0...v0.2.0
