@@ -113,8 +113,11 @@ You can close PowerShell now.
 
 ## 6. Open Revit
 
-Start Revit (or, if it was already open, click **Reload** on the **pyRevit** tab). A new
-tab called **Magic-tools** appears in the ribbon, with two panels:
+Start Revit. If it was already open, click **Reload** on the **pyRevit** tab instead:
+
+![The pyRevit tab in Revit, with the Reload button highlighted](readme/install/pyrevit-tab.png)
+
+A new tab called **Magic-tools** appears in the ribbon, with two panels:
 
 - **Tools**: All Magic Tools, the sheet navigation buttons (Next, Parent, Prev.) and the
   selection tools. These are always there.
