@@ -15,9 +15,11 @@
 Open source [pyRevit](https://github.com/pyrevitlabs/pyRevit) tools for Autodesk Revit,
 made by [/slantis](https://github.com/slantis).
 
-20 tools for view templates, filters, overrides, sheets, view titles, grids, rooms,
-in-place families and selection, plus **All Magic Tools**, a searchable window for the
-fourteen Favorites tools: star the ones you want on the ribbon. Requires pyRevit and Revit 2022 or later.
+30 tools for view templates, filters, overrides, sheets, view titles, grids, rooms,
+in-place families, model clean up and selection, plus two windows: **All Magic Tools**, a
+searchable window for the twenty-four Favorites tools (star the ones you want on the
+ribbon), and **Clean Up Tools**, the ten tools that purge and merge what a model piles up.
+Requires pyRevit and Revit 2022 or later.
 
 **Quick install**, with pyRevit already installed:
 
@@ -40,6 +42,7 @@ starred.
 Magic-tools tab
 ├── Tools          always on the ribbon
 │   ├── All Magic Tools     searchable window for the Favorites tools; star the ones you want on the ribbon
+│   ├── Clean Up Tools      window with the ten purge and merge tools
 │   ├── Navigation          Next Sheet · Parent Sheet · Previous Sheet
 │   └── Selection           Select Same Type · Select Same Family · Selection Manager
 └── Favorites      only the tools you starred
@@ -51,11 +54,14 @@ Magic-tools tab
 ### Tools panel
 
 These are always on the ribbon. The Navigation and Selection tools below are not part of
-All Magic Tools and cannot be starred.
+All Magic Tools and cannot be starred. Clean Up Tools is a window over the Clean Up group
+of the Favorites panel: the same ten tools are in All Magic Tools too, and can be starred
+from there.
 
 | Group | Tool | What it does |
 |---|---|---|
-| | **All Magic Tools** | A searchable window for the fourteen Favorites tools, grouped by what they are for, with a description of each one before you run it. Star a tool to put it on the ribbon's Favorites panel; unstar it to take it off. Revit keeps working while the window is open. |
+| | **All Magic Tools** | A searchable window for the twenty-four Favorites tools, grouped by what they are for, with a description of each one before you run it. Star a tool to put it on the ribbon's Favorites panel; unstar it to take it off. Revit keeps working while the window is open. |
+| | **Clean Up Tools** | A window with the ten Clean Up tools (purge, merge, line styles and patterns, unplaced rooms), with a description of each one before you run it. **Scan** counts, on each tile, what the model holds for that tool (unused filters, unused view templates, line styles...) before you open it. Revit keeps working while the window is open. |
 | Navigation | **Next Sheet** | Goes to the next sheet in Project Browser order. Wraps around from the last sheet to the first. |
 | Navigation | **Parent Sheet** | Goes to the sheet where the active view is placed as a viewport. |
 | Navigation | **Previous Sheet** | Goes to the previous sheet in Project Browser order. Wraps around from the first sheet to the last. |
@@ -65,7 +71,7 @@ All Magic Tools and cannot be starred.
 
 ### Favorites panel
 
-These fourteen tools live in the Favorites panel, grouped as below. Star them in **All Magic
+These twenty-four tools live in the Favorites panel, grouped as below. Star them in **All Magic
 Tools** to show them on the ribbon.
 
 | Group | Tool | What it does |
@@ -84,12 +90,22 @@ Tools** to show them on the ribbon.
 | Views & Graphics | **View Template Manager** | Visibility/Graphics for many view templates at once, as a matrix: tick view templates on the left and they become columns; the rows are categories (Model and Annotation tabs) or filters (Filters tab). Each cell shows Visible / Hidden / N/A plus its overrides. Click a chip to stage a change on one cell, or open Selected rows for bulk actions on the ticked rows. Apply writes everything in one transaction. |
 | Model & BIM | **Rename Families** | Cleans up family and type names in bulk, in one window, with seven rules you can stack or use alone: remove or replace text, add a prefix or suffix, trim characters off either end, and change case (Title Case or UPPERCASE). A tree of your categories, families and types previews every resulting name live. Nothing is written until you confirm a review that lists every change and what will not be renamed and why. Name clashes are flagged and never written. Acronyms that stay uppercase in Title Case (ADA, MEP, RCP...) come from an editable list. |
 | Model & BIM | **Replace In-Place** | Replaces Model In-Place families with loadable ones. Take the instances from the selection, or from a tree of category, shape and copy: in-place copies of the same shape (Casework 1, Casework 2...) are compared vertex by vertex and shown as one shape with its copies, each one tickable on its own, with search, a 3D preview of the highlighted copy inside the window (a shape steps through its copies with arrows; the window is modeless, so you can orbit and navigate Revit meanwhile) and Paste IDs. Then choose: make a NEW family from the geometry (a loadable .rfa, one per shape, built from free-form solids: the shape comes across, parameters, per-face materials, voids and hosting do not), or use a family ALREADY LOADED, placed at the bounding-box center of each original with one rotation per shape that turned copies follow on their own. The originals are deleted only if you confirm; the model is modified but not saved. |
+| Clean Up | **Scope Boxes** | Finds the scope boxes no element uses (nothing in the model has them in its Scope Box parameter), lists them and deletes them after you confirm. Scope boxes still in use are never touched. |
+| Clean Up | **Purge Filters** | Deletes the view filters that are not applied to any view or view template, after you confirm, and reports what could not be deleted. |
+| Clean Up | **Purge Templates** | Deletes the view templates that no view uses, after you confirm, and reports what could not be deleted. |
+| Clean Up | **Purge Lonely Groups** | Finds the group types (model and detail) with only one placed instance, ungroups that instance and deletes the group type. No element is deleted: the members stay where they were. |
+| Clean Up | **Manage Filled Regions** | Lists every filled region type with its graphics (patterns, colors, line weight, masking) and its usage, flags the ones that look the same on the settings you compare, deletes the ones nothing uses and merges the ones you pick into the type you keep. Regions inside groups cannot be edited by the API, so the tool points you to those groups to fix them by hand. |
+| Clean Up | **Manage Dim Styles** | Lists every dimension type (linear, angular, radial, spot and the rest) with the settings you choose to compare, flags the ones that look the same, deletes the ones nothing uses and merges the ones you pick into the type you keep, always within the same kind of dimension. Dimensions and the project defaults move to that type; dimensions inside groups are pointed out to fix by hand. |
+| Clean Up | **Manage Text Types** | Lists every text type with the settings you choose to compare, flags the ones that look the same, deletes the ones nothing uses and merges the ones you pick into the type you keep. Text notes and schedules move to that type; text inside groups is pointed out to fix by hand. |
+| Clean Up | **Manage Line Styles** | Lists every line style with its usage, deletes the ones no line uses, flags visual duplicates and merges the ones you pick into the style you keep. Lines inside groups are pointed out to fix by hand. |
+| Clean Up | **Manage Line Patterns** | Lists every line pattern with where it is used (object styles, view and template overrides, filters, system types), deletes the ones nothing uses, flags patterns with identical dashes and merges the ones you pick into the pattern you keep. |
+| Clean Up | **Unplaced Rooms** | Lists the rooms that are unplaced (no location point) or not enclosed (placed, but with no area, usually because the walls do not bound them) in one table. Pick rows and select them in Revit. |
 
 ### How the stars work
 
 Favorites starts with five tools starred: View Template Manager, Goodbye Filter, Rename
 Families, Inspect Element Graphics and Print Set Manager. Open **All Magic Tools**, star or
-unstar any of the fourteen tools, and the Favorites panel follows. Your stars are saved per Windows user in
+unstar any of the twenty-four tools, and the Favorites panel follows. Your stars are saved per Windows user in
 `%APPDATA%\pyRevit\_magictools_os_favorites.json`.
 
 ## Install

@@ -7,7 +7,8 @@ All notable changes to Magic Tools are listed here. The format follows
 
 ## [0.4.0] - 2026-12-10
 
-20 tools: three join the Favorites panel, so All Magic Tools now lists fourteen tools.
+30 tools: thirteen join the Favorites panel, so All Magic Tools now lists twenty-four
+tools, and a second window, Clean Up Tools, opens the ten that clean up a model.
 
 ### Added
 
@@ -31,11 +32,27 @@ All notable changes to Magic Tools are listed here. The format follows
   or scope box), the same spot on the sheet relative to its titleblock, and the title and
   north arrow where the reference has them. Compare previews every change; Apply is one
   undo step.
+- **Clean Up Tools** (Tools panel, next to All Magic Tools): a window over the ten tools
+  of the new Clean Up group, with a Scan button that counts on each tile what the model
+  holds for that tool, presented by the mascot (`lib/mascot/licking.png`). The ten tools
+  live in the Favorites panel like every other tool: hidden until starred, and listed in
+  All Magic Tools too.
+- **Scope Boxes**, **Purge Filters**, **Purge Templates** and **Purge Lonely Groups**
+  (Favorites, Clean Up): delete the scope boxes, view filters and view templates nothing
+  uses, and ungroup the groups with a single instance, each after you confirm.
+- **Manage Filled Regions**, **Manage Dim Styles**, **Manage Text Types**, **Manage Line
+  Styles** and **Manage Line Patterns** (Favorites, Clean Up): list every type, style or
+  pattern with its usage, flag the ones that look the same, delete the unused ones and
+  merge the ones you pick into the one you keep. Elements inside groups are never edited:
+  the tools point you to those groups. They share `lib/groupreport.py` for that report.
+- **Unplaced Rooms** (Favorites, Clean Up): lists the unplaced and not enclosed rooms and
+  selects the ones you pick.
 
 ### Changed
 
 - All Magic Tools and the Favorites panel use the groups of Magic Tools 2.0:
-  Documentation, Views & Graphics, and Model & BIM.
+  Documentation, Views & Graphics, and Model & BIM, plus Clean Up, which has its own
+  window instead of a chip.
 
 ### Fixed
 
