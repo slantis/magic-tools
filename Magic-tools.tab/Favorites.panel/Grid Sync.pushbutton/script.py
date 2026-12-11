@@ -116,6 +116,12 @@ def source_curve(grid, source_view):
     md = _first_curve(grid, DatumExtentType.Model, source_view)
     if vs is None and md is None:
         return None
+    if vs is not None and md is not None:
+        # End0 of one curve must pair with End0 of the other; if Revit stores
+        # them the other way round, flip the model curve's ends.
+        p0 = vs.GetEndPoint(0)
+        if p0.DistanceTo(md.GetEndPoint(1)) < p0.DistanceTo(md.GetEndPoint(0)):
+            md = md.CreateReversed()
     points = []
     for i, end in enumerate((DatumEnds.End0, DatumEnds.End1)):
         try:
@@ -152,9 +158,9 @@ def clamp_curve_to_3d(src_curve, grid, target_view):
 def copy_2d_extents(src, grid, target_view):
     """Draw `grid` in `target_view` along `src` (from source_curve), clamped
     to the grid's 3D extents there. Returns (ok, message, clamped)."""
-    safe = clamp_curve_to_3d(src, grid, target_view)
-    clamped = abs(src.Length - safe.Length) > 1e-6
     try:
+        safe = clamp_curve_to_3d(src, grid, target_view)
+        clamped = abs(src.Length - safe.Length) > 1e-6
         grid.SetDatumExtentType(DatumEnds.End0, target_view, DatumExtentType.ViewSpecific)
         grid.SetDatumExtentType(DatumEnds.End1, target_view, DatumExtentType.ViewSpecific)
         grid.SetCurveInView(DatumExtentType.ViewSpecific, target_view, safe)
@@ -410,6 +416,9 @@ def main():
     sources = {}
     errors  = []
     for grid in grids:
+        if not isinstance(grid.Curve, Line):
+            errors.append(u"Grid '{}': curved grids are not supported".format(grid.Name))
+            continue
         src = source_curve(grid, active_view)
         if src is None:
             errors.append(u"Grid '{}': not drawn in the active view".format(grid.Name))

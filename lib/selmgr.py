@@ -310,9 +310,7 @@ def open_window():
         """Keep only the type under the mouse among the types of ITS OWN
         category: the fast way to isolate one type without losing the rest
         of the selection."""
-        if checktree.on_checkbox(e.OriginalSource):
-            return
-        node = tree.grid.SelectedItem
+        node = checktree.row_at(e.OriginalSource)
         if node is None or node.key is None:
             return
         row = node.item

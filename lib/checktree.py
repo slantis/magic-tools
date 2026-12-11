@@ -22,13 +22,11 @@ import clr
 clr.AddReference('PresentationFramework')
 clr.AddReference('PresentationCore')
 clr.AddReference('WindowsBase')
-# INotifyPropertyChanged lives in System.ObjectModel on .NET 8 (Revit 2025+)
-# and in System on .NET Framework: reference whichever this Revit has.
-for _asm in ('System.ObjectModel', 'System'):
-    try:
-        clr.AddReference(_asm)
-    except Exception:
-        pass
+# INotifyPropertyChanged has to be reachable before the import below: on
+# .NET 8 (Revit 2025+) it is not in the WPF assemblies. Replace In-Place, the
+# tool this tree comes from, gets it after referencing these two.
+clr.AddReference('System')
+clr.AddReference('System.Windows.Forms')
 
 from System.Collections.ObjectModel import ObservableCollection
 from System.ComponentModel import INotifyPropertyChanged, PropertyChangedEventArgs
@@ -38,8 +36,8 @@ from System.Windows.Media import VisualTreeHelper
 
 from slantisui import ui
 
-CHEV_OPEN = u"▾"
-CHEV_SHUT = u"▸"
+CHEV_OPEN = u"\u25be"
+CHEV_SHUT = u"\u25b8"
 STEP = 22                      # indent per level, in pixels
 
 
@@ -228,6 +226,22 @@ def _hit(src, tag):
             return getattr(node, "DataContext", None)
         if isinstance(node, DataGridRow):
             return None
+        try:
+            node = VisualTreeHelper.GetParent(node)
+        except Exception:
+            return None
+    return None
+
+
+def row_at(src):
+    """The node of the row a click landed on, or None when it landed on a
+    chevron, a tick, or outside any row (empty space, the scrollbar)."""
+    if _hit(src, u"chev") is not None or _hit(src, None) is not None:
+        return None
+    node = src
+    while node is not None:
+        if isinstance(node, DataGridRow):
+            return getattr(node, "DataContext", None)
         try:
             node = VisualTreeHelper.GetParent(node)
         except Exception:
