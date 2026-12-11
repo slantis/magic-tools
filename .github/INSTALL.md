@@ -1,8 +1,10 @@
 # Install Magic Tools
 
 A step-by-step guide to install Magic Tools in Revit, turn on automatic updates, and fix
-the usual problems. It takes about five minutes. The pictures are screenshots of a real
+the usual problems. It takes about five minutes. Every picture is a screenshot of a real
 install.
+
+![Three steps: install pyRevit, run two lines in PowerShell, open Revit and find the Magic-tools tab](readme/install/overview.png)
 
 **In short**, with pyRevit already installed, run these two lines in PowerShell and
 restart Revit:
@@ -22,7 +24,8 @@ pyrevit configs autoupdate enable
 6. [Open Revit](#6-open-revit)
 7. [Updates](#7-updates)
 8. [Without git: the ZIP](#8-without-git-the-zip)
-9. [Common problems](#9-common-problems)
+9. [For IT: every computer in the office](#9-for-it-every-computer-in-the-office)
+10. [Common problems](#10-common-problems)
 
 ## 1. What you need
 
@@ -37,12 +40,17 @@ Windows user folder.
 
 ## 2. Install pyRevit
 
-1. Download the latest installer from the
-   [pyRevit releases](https://github.com/pyrevitlabs/pyRevit/releases) page (the `.exe`
-   under **Assets**).
-2. Run it and follow the steps. It adds pyRevit to every installed Revit version and
-   installs the `pyrevit` command used below.
-3. Close Revit while you install, if it is open.
+1. Open the [latest pyRevit release](https://github.com/pyrevitlabs/pyRevit/releases/latest).
+2. Scroll down past the release notes to **Downloads** and click **pyRevit ... Installer**,
+   the one marked *Per-user*. The version number changes with each release; the place on
+   the page does not.
+
+   ![The Downloads section of the pyRevit release page, with the per-user pyRevit Installer highlighted](readme/install/pyrevit-download.png)
+
+   The *Admin Installer* below it installs pyRevit for every user of the computer: that one
+   is for IT (see [For IT](#9-for-it-every-computer-in-the-office)).
+3. Close Revit, run the downloaded `.exe` and follow the steps. It adds pyRevit to every
+   installed Revit version.
 
 ## 3. Open PowerShell and check pyRevit
 
@@ -69,11 +77,16 @@ In the same PowerShell window, paste this line and press **Enter**:
 pyrevit extend ui magic-tools https://github.com/slantis/magic-tools.git --branch=main
 ```
 
-pyRevit downloads Magic Tools from GitHub into
+It takes a few seconds and, when it works, prints nothing: PowerShell just shows the
+prompt again. pyRevit has downloaded Magic Tools from GitHub into
 `%APPDATA%\pyRevit\Extensions\magic-tools.extension`. Because it is installed from git,
 pyRevit can update it later (step 5).
 
-Run it only once. Updates come through step 5, not by running this line again.
+Run it only once. Running it again does not update Magic Tools: pyRevit stops with an
+error that the folder already exists, and changes nothing. That message is harmless; to
+get a newer version see [Updates](#7-updates).
+
+![PowerShell after running the install line a second time: an error that magic-tools.extension already exists](readme/install/powershell-reinstall.png)
 
 ## 5. Turn on automatic updates
 
@@ -123,8 +136,12 @@ Details in [TELEMETRY.md](../TELEMETRY.md).
 
 - **With automatic updates on (step 5):** nothing to do. Restart Revit now and then and
   you are on the latest version.
-- **Without them:** click **Update** on the **pyRevit** tab, or run
-  `pyrevit extensions update --all` in PowerShell, then restart Revit.
+- **Without them, or to get a release right away:** click **Update** on the **pyRevit**
+  tab. It updates every pyRevit extension, Magic Tools included. The same from
+  PowerShell: `pyrevit extensions update --all`, then restart Revit.
+
+Do not run the install line of step 4 again to update: it stops because Magic Tools is
+already there.
 
 What changed in each version is in the [CHANGELOG](../CHANGELOG.md).
 
@@ -142,7 +159,21 @@ Use this only if your network blocks GitHub downloads through pyRevit. A ZIP ins
 
 To update, delete that folder and repeat with the newer ZIP.
 
-## 9. Common problems
+## 9. For IT: every computer in the office
+
+- **pyRevit for everyone:** use the **Admin Installer** from the
+  [pyRevit release](https://github.com/pyrevitlabs/pyRevit/releases/latest) (marked
+  *All users* in the picture of [step 2](#2-install-pyrevit)). It is the one to put in a
+  standard computer image.
+- **Magic Tools is per Windows user.** The two lines of steps 4 and 5 write to the
+  user's own folder and pyRevit settings (`%APPDATA%\pyRevit`), so each user runs them
+  once, signed in as themselves, for example from a logon script. No administrator
+  rights needed.
+- **Usage data off for the whole office:** set the `DO_NOT_TRACK=1` (or
+  `MAGIC_TOOLS_TELEMETRY=0`) environment variable; nobody is asked. Details in
+  [TELEMETRY.md](../TELEMETRY.md).
+
+## 10. Common problems
 
 ### `pyrevit` is not recognized
 
@@ -151,6 +182,14 @@ PowerShell cannot find the pyRevit command.
 - pyRevit is not installed yet: do [step 2](#2-install-pyrevit).
 - You opened PowerShell before installing pyRevit: close PowerShell, open a new one and
   try again.
+- Still not found: install **pyRevit CLI ... Installer** (*Per-user*) from the same
+  Downloads section of the [pyRevit release](https://github.com/pyrevitlabs/pyRevit/releases/latest),
+  and open a new PowerShell.
+
+### I installed Magic Tools a while ago and do not see the newest tools
+
+Automatic updates were not on. Click **Update** on the **pyRevit** tab (or restart Revit
+after turning them on with step 5).
 
 ### The Magic-tools tab does not appear
 
