@@ -1,0 +1,164 @@
+name: Telemetry whitelist
+
+# On a version tag (v0.1.0, v1.2.3...): add to the usage data server's tool
+# whitelist (the "tools" table of the open-source-projects Supabase project)
+# every tool name it does not hold yet, so a new tool is counted from its first
+# release and nobody has to remember a manual insert. The names come from the
+# *.pushbutton folders of the tagged tree, read by .github/scripts/whitelist_tools.py
+# through tool_name() of lib/telemetry.py. Names are only ever added: nothing
+# is updated or removed.
+#
+# This is a workflow of its own, not a job of release.yml, on purpose: the
+# release never waits for the database and a database failure never blocks
+# it. A failure here still turns this workflow red (the person who pushed the
+# tag gets the usual failed-run email), and the fallback is the manual insert
+# in "ADDING A TOOL" in lib/telemetry.py. Run it by hand from main
+# (Actions > Telemetry whitelist > Run workflow) to retry, or with dry_run to
+# only list what is missing.
+#
+# It connects as mt_whitelist_writer, a Postgres role that can read and insert
+# into that one table and nothing else, through the Supabase pooler. The URL is
+# the repository secret TELEMETRY_WHITELIST_DB_URL. The secret is read by one
+# step of this workflow and only on tag pushes and manual runs: there is no
+# pull_request trigger, so a pull request from a fork never sees it.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only list the names that are missing, insert nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  # Runs queue instead of overlapping. GitHub keeps only one pending run per
+  # group, so the advisory lock in the SQL below is the real guard against two
+  # inserts of the same name.
+  group: telemetry-whitelist
+  cancel-in-progress: false
+
+jobs:
+  whitelist:
+    # Pinned, not -latest: this job needs the psql client the image carries.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The commit must be on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME points to $GITHUB_SHA, which is not on main."
+            exit 1
+          fi
+
+      # A folder whose name the server would reject must not stop the valid
+      # names of the same release from being added: this step records the
+      # failure, the names that are fine still go in, and the last step turns
+      # the run red.
+      - name: List the tool names of this tree
+        id: names
+        continue-on-error: true
+        run: python3 .github/scripts/whitelist_tools.py --root . --out "$RUNNER_TEMP/tool-names.json"
+
+      - name: Add the missing names to the whitelist
+        env:
+          DB_URL: ${{ secrets.TELEMETRY_WHITELIST_DB_URL }}
+          # A tag push is never a dry run.
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+          PGCONNECT_TIMEOUT: "15"
+          PGSSLMODE: require
+        run: |
+          set -euo pipefail
+
+          if [ -z "$DB_URL" ]; then
+            echo "::error::The repository secret TELEMETRY_WHITELIST_DB_URL is not set, so the tool whitelist was not updated. The release itself is not affected. Create the secret (pooler URL of the mt_whitelist_writer role) or insert the missing names by hand: see ADDING A TOOL in lib/telemetry.py."
+            exit 1
+          fi
+          case "$DB_URL" in
+            postgres://*|postgresql://*) ;;
+            *) echo "::error::TELEMETRY_WHITELIST_DB_URL is not a postgres:// URL."; exit 1 ;;
+          esac
+          # Only the dedicated role may be used here, never an admin one.
+          db_user="${DB_URL#*://}"
+          db_user="${db_user%%:*}"
+          case "$db_user" in
+            postgres|postgres.*)
+              echo "::error::TELEMETRY_WHITELIST_DB_URL uses an admin role. Use mt_whitelist_writer.<project-ref>."
+              exit 1 ;;
+          esac
+          [ -s "$RUNNER_TEMP/tool-names.json" ] || { echo "::error::No tool names were listed (see the step above)."; exit 1; }
+          command -v psql >/dev/null || { echo "::error::psql is not on this runner image."; exit 1; }
+
+          # The names go in as one JSON value that psql quotes as a literal
+          # (:'names'); no SQL text is built from them. The lock keeps two
+          # runs that bypass the concurrency group from both inserting a name:
+          # the table has no unique constraint to stop them.
+          cat > "$RUNNER_TEMP/whitelist.sql" <<'SQL'
+          begin;
+          set local statement_timeout = '30s';
+          set local lock_timeout = '10s';
+          select pg_advisory_xact_lock(hashtext('magic-tools-open-source.tools'));
+
+          select 'on_list', count(*) from "magic-tools-open-source".tools;
+
+          \if :dry_run
+            select 'would_add', n.name
+            from (select distinct jsonb_array_elements_text(:'names'::jsonb) as name) n
+            where not exists (select 1 from "magic-tools-open-source".tools t where t.name = n.name)
+            order by n.name;
+          \else
+            insert into "magic-tools-open-source".tools (name)
+            select n.name
+            from (select distinct jsonb_array_elements_text(:'names'::jsonb) as name) n
+            where not exists (select 1 from "magic-tools-open-source".tools t where t.name = n.name)
+            order by n.name
+            returning 'added'::text, name;
+          \endif
+
+          select 'missing_after', count(*)
+          from (select distinct jsonb_array_elements_text(:'names'::jsonb) as name) n
+          where not exists (select 1 from "magic-tools-open-source".tools t where t.name = n.name);
+          commit;
+          SQL
+
+          if ! out=$(psql "$DB_URL" -X -q -A -t -v ON_ERROR_STOP=1 \
+                -v names="$(cat "$RUNNER_TEMP/tool-names.json")" \
+                -v dry_run="$DRY_RUN" -f "$RUNNER_TEMP/whitelist.sql" 2>&1); then
+            echo "$out"
+            echo "::error::The tool whitelist could not be updated (details above). The release itself is not affected. Retry from Actions > Telemetry whitelist > Run workflow, or insert the missing names by hand: see ADDING A TOOL in lib/telemetry.py."
+            exit 1
+          fi
+
+          echo "$out"
+          if [ "$DRY_RUN" != "true" ] && ! printf '%s\n' "$out" | grep -qx 'missing_after|0'; then
+            echo "::error::Names are still missing from the whitelist after the insert (see above)."
+            exit 1
+          fi
+          missing_listed=$(printf '%s\n' "$out" | grep -c '^would_add|' || true)
+          added=$(printf '%s\n' "$out" | grep -c '^added|' || true)
+          {
+            echo "### Telemetry whitelist"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "Dry run: $missing_listed name(s) would be added."
+              printf '%s\n' "$out" | grep '^would_add|' | cut -d'|' -f2- | sed 's/^/- /' || true
+            else
+              echo "Added $added name(s)."
+              printf '%s\n' "$out" | grep '^added|' | cut -d'|' -f2- | sed 's/^/- /' || true
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail when a tool name is refused
+        if: ${{ always() && steps.names.outcome == 'failure' }}
+        run: |
+          echo "::error::A .pushbutton folder has a name the usage data server would reject (see 'List the tool names of this tree'). The valid names were still added. Rename the folder."
+          exit 1

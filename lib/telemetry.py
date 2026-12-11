@@ -32,8 +32,20 @@ queued once per install ID, first in the queue, when the user says yes.
 
 ADDING A TOOL. The server counts only the tool_run events whose tool is on its
 whitelist (its "tools" table): the folder name of the .pushbutton without the
-suffix, as tool_name() reads it. A new tool needs its name added there by a
-maintainer of the server before it is released, or its runs are not counted.
+suffix, as tool_name() reads it. The list updates itself: when a release tag
+(v*) is pushed, .github/workflows/telemetry-whitelist.yml adds every name it
+does not hold yet, so a new tool needs no manual step. If that workflow fails
+(its run turns red; the release itself is not affected), retry it from the
+Actions tab, or as the fallback insert the missing names by hand in the
+Supabase SQL editor of the project that holds the server:
+
+    insert into "magic-tools-open-source".tools (name)
+    select 'New Tool' where not exists
+      (select 1 from "magic-tools-open-source".tools where name = 'New Tool');
+
+A run of a tool whose name is not on the list is rejected by the server and
+lost, so a tool that people use before its release tag is pushed (a test build)
+needs its name inserted by hand the same way.
 """
 import io
 import json
