@@ -1,43 +1,31 @@
 [
  {
-  "group": "Actions",
+  "group": "Documentation",
   "tools": [
-   "Rename Families"
-  ]
- },
- {
-  "group": "Analysis",
-  "tools": [
-   "Inspect Model Overrides",
-   "Inspect View Overrides",
-   "Inspect Element Graphics"
-  ]
- },
- {
-  "group": "Annotate",
-  "tools": [
+   "Clean Explode CAD",
    "Cloud Manager",
-   "Clean Explode CAD"
-  ]
- },
- {
-  "group": "Navigation",
-  "tools": [
-   "Find Room"
-  ]
- },
- {
-  "group": "Sheets",
-  "tools": [
+   "Find Room",
+   "Grid Sync",
+   "Match Reference Sheet Plan",
    "Print Set Manager"
   ]
  },
  {
-  "group": "Views, Templates & Filters",
+  "group": "Views & Graphics",
   "tools": [
-   "View Template Manager",
+   "Create Type Filter",
    "Goodbye Filter",
-   "Create Type Filter"
+   "Inspect Element Graphics",
+   "Inspect Model Overrides",
+   "Inspect View Overrides",
+   "View Template Manager"
+  ]
+ },
+ {
+  "group": "Model & BIM",
+  "tools": [
+   "Rename Families",
+   "Replace In-Place"
   ]
  }
 ]

@@ -53,7 +53,7 @@ EMPTY_TEXT = u"Pick a tool to see what it does."
 # Where the poses live. One owner for the path, because lib/toolwindow.py draws
 # from the same folder for the title card and two answers to "where is the cat"
 # is how one of them goes stale.
-SALEM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'salem')
+SALEM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mascot')
 
 
 def bitmap(path, px=None):

@@ -12,7 +12,7 @@ Usage:
     win = ui.parse("My Tool", "subtitle", BODY_XAML, footer=FOOTER_XAML)
     grid = win.FindName("grid")
     grid.ItemsSource = items
-    win.ShowDialog()
+    show_modal(win)
 
 Styles available to every tool's body/footer (via StaticResource, or implicitly
 by TargetType -- already injected into Window.Resources):
@@ -1109,6 +1109,24 @@ def _wire_chrome(win, title, resizable):
         btn_max.Visibility = Visibility.Collapsed
 
 
+def show_modal(win):
+    """ShowDialog, but owned by Revit's main window and on top: a dialog shown
+    from an ExternalEvent or Idling callback has no owner of its own, and
+    without one it can open behind Revit or behind a Topmost panel with nobody
+    able to see it. Falls back to a plain ShowDialog."""
+    try:
+        from pyrevit import HOST_APP
+        from System.Windows.Interop import WindowInteropHelper
+        WindowInteropHelper(win).Owner = HOST_APP.uiapp.MainWindowHandle
+    except Exception:
+        pass
+    try:
+        win.Topmost = True
+    except Exception:
+        pass
+    return win.ShowDialog()
+
+
 def parse(title, subtitle, body, footer="", width=720, height=None, context=""):
     """Build, parse, and return a WPF Window ready for wiring (DM Sans applied)."""
     xaml = build(title, subtitle, body, footer, width, height, context)
@@ -1122,7 +1140,7 @@ def parse(title, subtitle, body, footer="", width=720, height=None, context=""):
 
 def show(title, subtitle, body, footer="", width=720, height=None, context=""):
     """Build, parse, and ShowDialog."""
-    return parse(title, subtitle, body, footer, width, height, context).ShowDialog()
+    return show_modal(parse(title, subtitle, body, footer, width, height, context))
 
 
 # -- Reusable /slantis dialogs -----------------------------------------------
@@ -1447,7 +1465,7 @@ def pick_list(items, title, subtitle="", button_name="OK",
         grid.AddHandler(_CheckBox.ClickEvent, RoutedEventHandler(on_check), True)
 
     txtFilter.Focus()
-    win.ShowDialog()
+    show_modal(win)
     return state['result']
 
 
@@ -1456,7 +1474,7 @@ def alert(message, title="Alert", width=440, height=None, context=""):
     win = parse(title, "", _ALERT_BODY, _ALERT_FOOTER, width, height, context)
     win.FindName("lblMsg").Text = message
     win.FindName("btnOK").Click += lambda s, e: win.Close()
-    win.ShowDialog()
+    show_modal(win)
 
 
 _INPUT_BODY = """
@@ -1498,7 +1516,7 @@ def ask_for_string(prompt="", title="Input", default="",
     win.FindName("btnOK").Click     += on_ok
     win.FindName("btnCancel").Click += lambda s, e: win.Close()
     txt.Focus()
-    win.ShowDialog()
+    show_modal(win)
     return state['result']
 
 
@@ -1516,7 +1534,7 @@ def confirm(message, title="Confirm", yes_text="Continue",
 
     win.FindName("btnYes").Click += on_yes
     win.FindName("btnNo").Click  += lambda s, e: win.Close()
-    win.ShowDialog()
+    show_modal(win)
     return state['ok']
 
 
@@ -1560,7 +1578,7 @@ def show_report(text, title="Report", subtitle="", summary="",
     if lbl_sum is not None:
         lbl_sum.Text = summary or ""
     win.FindName("btnOK").Click += lambda s, e: win.Close()
-    win.ShowDialog()
+    show_modal(win)
 
 
 # -- Results table -----------------------------------------------------------
@@ -1767,7 +1785,7 @@ def show_table(rows, columns, title, subtitle="", summary="", width=760,
     if btnExport is not None:
         btnExport.Click += RoutedEventHandler(on_export)
 
-    win.ShowDialog()
+    show_modal(win)
     return state['result']
 
 

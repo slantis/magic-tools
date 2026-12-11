@@ -90,7 +90,7 @@ STANDARD_TOOLS = (
     "Goodbye Filter",          # Goodbye Filter
     "View Template Manager",                     # replaced an older tool, 2026-09-19
     "Inspect Element Graphics",
-    "Align View Titles",
+    "Match Reference Sheet Plan",
     "Replace In-Place",
     "Print Set Manager",
 )
