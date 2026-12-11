@@ -16,9 +16,8 @@ Open source [pyRevit](https://github.com/pyrevitlabs/pyRevit) tools for Autodesk
 made by [/slantis](https://github.com/slantis).
 
 30 tools for view templates, filters, overrides, sheets, view titles, grids, rooms,
-in-place families, model clean up and selection, plus two windows: **All Magic Tools**, a
-searchable window for the twenty-four Favorites tools (star the ones you want on the
-ribbon), and **Clean Up Tools**, the ten tools that purge and merge what a model piles up.
+in-place families, model clean up and selection, plus **All Magic Tools**, a searchable
+window for the twenty-four Favorites tools (star the ones you want on the ribbon).
 Requires pyRevit and Revit 2022 or later.
 
 **Quick install**, with pyRevit already installed:
@@ -42,7 +41,6 @@ starred.
 Magic-tools tab
 ├── Tools          always on the ribbon
 │   ├── All Magic Tools     searchable window for the Favorites tools; star the ones you want on the ribbon
-│   ├── Clean Up Tools      window with the ten purge and merge tools
 │   ├── Navigation          Next Sheet · Parent Sheet · Previous Sheet
 │   └── Selection           Select Same Type · Select Same Family · Selection Manager
 └── Favorites      only the tools you starred
@@ -54,14 +52,12 @@ Magic-tools tab
 ### Tools panel
 
 These are always on the ribbon. The Navigation and Selection tools below are not part of
-All Magic Tools and cannot be starred. Clean Up Tools is a window over the Clean Up group
-of the Favorites panel: the same ten tools are in All Magic Tools too, and can be starred
-from there.
+All Magic Tools and cannot be starred. The ten tools that clean up a model are the Clean Up
+group of the Favorites panel: find them in All Magic Tools and star the ones you use.
 
 | Group | Tool | What it does |
 |---|---|---|
 | | **All Magic Tools** | A searchable window for the twenty-four Favorites tools, grouped by what they are for, with a description of each one before you run it. Star a tool to put it on the ribbon's Favorites panel; unstar it to take it off. Revit keeps working while the window is open. |
-| | **Clean Up Tools** | A window with the ten Clean Up tools (purge, merge, line styles and patterns, unplaced rooms), with a description of each one before you run it. **Scan** counts, on each tile, what the model holds for that tool (unused filters, unused view templates, line styles...) before you open it. Revit keeps working while the window is open. |
 | Navigation | **Next Sheet** | Goes to the next sheet in Project Browser order. Wraps around from the last sheet to the first. |
 | Navigation | **Parent Sheet** | Goes to the sheet where the active view is placed as a viewport. |
 | Navigation | **Previous Sheet** | Goes to the previous sheet in Project Browser order. Wraps around from the first sheet to the last. |
