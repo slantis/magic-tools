@@ -25,55 +25,24 @@ defined, never a module already sitting in sys.modules. That also means
 `modeless.py` stays the SAME module instance across clicks, so its
 `_OPEN` registry (and `focus()`) work exactly as designed.
 
-QA improvement 4 (2026-09-24) asked for a tri-state checkbox on each
-category header, so a whole category ticks/unticks in one click instead
-of one row at a time. Doing that on top of the OLD WPF `GroupStyle` /
-`CollectionViewGroup` grouping would need a value converter bound to a
-nullable bool -- this codebase has no working precedent for that shape
-through `{Binding}` (only ever set by CODE, e.g. `chk.IsChecked = None` in
-lib/vgrow.py). So grouping stops being native: the ListBox is now a FLAT
-list where a `Header` pseudo-row and its `Row`s are plain items mixed
-together (see `_build_display`), and ONE shared DataTemplate shows
-whichever half applies via a `Visibility` STRING binding
-(`HeaderVis`/`RowVis`) -- the exact binding shape (a plain string
-attribute, one-way) that `Display`/`Count` already use successfully in
-this same ListBox. The header's tri-state indicator is the same kind of
-plain string (`StateGlyph`, one of "[x]" / "[ ]" / "[-]"), never a real
-`IsThreeState` CheckBox bound to a nullable bool -- safer given there is
-no working precedent for that binding shape under IronPython.
-
-A click on the tri-state glyph or the fold chevron is caught by ONE
-handler on the ListBox via `PreviewMouseLeftButtonDown`, walking up the
-visual tree from `e.OriginalSource` for a `Tag` of "cat"/"chev" -- the
-same walk-up-for-a-Tag idiom `lib/vtm.py`'s `_tag_of`/`_find_up` use for
-its own chevrons and badges.
-
-`on_check_changed` (bound to every row CheckBox's Checked/Unchecked, see
-`rebuild()`'s own docstring) never calls `rebuild()`: doing that once
-caused a real StackOverflow, reproducible offline with as little as one
-row (found in review, 2026-09-25) -- reassigning ItemsSource regenerates
-every container, which pushes each checked row's Keep into a brand new
-CheckBox, which raises Checked again, landing back in the same handler.
-It updates the footer count and repaints the ONE header whose tri-state
-mark might be stale, in place (`_repaint_header`/`_find_tagged`), instead.
+The tree (2026-12-11) is the one Replace In-Place picks from, shared
+through lib/checktree.py: category > family > type, one row per visible
+node, a real tri-state tick on every row (a group shows a dash while only
+some of its types are ticked), groups folded on opening with their element
+count on the right. It replaces the earlier flat list of header pseudo-rows
+with "[x]"/"[ ]"/"[-]" text marks. The ticks live in one set of type keys,
+not on the rows, so a search keeps them; the grid repaints a
+tick and its parents in place (INotifyPropertyChanged), never by rebinding,
+which is what once looped Checked into a StackOverflow in the flat list.
 """
 
-import clr
-clr.AddReference('PresentationFramework')
-clr.AddReference('PresentationCore')
-clr.AddReference('WindowsBase')
-
-from System.Windows import UIElement, RoutedEventHandler
-from System.Windows.Controls import ListBoxItem
-from System.Windows.Controls.Primitives import ToggleButton
-from System.Windows.Input import MouseButtonEventHandler
-from System.Windows.Media import VisualTreeHelper
 from System.Collections.Generic import List
 
 from Autodesk.Revit.DB import Element, ElementId, FamilyInstance
 
 from pyrevit import revit
 from slantisui import ui
+import checktree
 import modeless
 
 TITLE = u"Selection Manager"
@@ -122,78 +91,27 @@ def _describe(doc, element):
 
 
 class Row(object):
-    """Plain attributes, not properties: the ListBox binds to them the way
-    other tools' rows are bound, the pattern known to work under
-    IronPython. finish() fills the derived ones once the ids are in,
-    including the fields the shared DataTemplate needs to show the ROW
-    half and hide the HEADER half (see Header below)."""
+    """One (category, family, type) of the selection and its element ids.
+    `key` is its entry in the tree's set of ticked keys."""
 
     def __init__(self, cat, fam, typ):
         self.Category = cat
         self.Family = fam
         self.Type = typ
         self.ids = []
-        self.Keep = True
+        self.key = None
         self.Display = u""
-        self.Count = u""
         self.search_text = u""
-        # Shared with Header through the one DataTemplate -- a header never
-        # reads these, but the binding still evaluates them either way.
-        self.HeaderVis = u"Collapsed"
-        self.RowVis = u"Visible"
-        self.StateGlyph = u""
-        self.Chevron = u""
-        self.Name = u""
 
     def finish(self):
         if self.Family and self.Type and self.Family != self.Type:
             self.Display = u"{0} : {1}".format(self.Family, self.Type)
         else:
             self.Display = self.Type or self.Family
-        self.Count = u"{0}".format(len(self.ids))
+        self.key = u"{0}|{1}|{2}".format(self.Category, self.Family, self.Type)
         self.search_text = (self.Category + u" " + self.Family + u" "
                             + self.Type).lower()
-        self.Name = self.Category
         return self
-
-
-def _tri_glyph(tri):
-    if tri is True:
-        return u"[x]"
-    if tri is False:
-        return u"[ ]"
-    return u"[-]"
-
-
-_CHEV_OPEN = u"▾"   # small triangle down, expanded
-_CHEV_SHUT = u"▸"   # small triangle right, collapsed
-
-
-class Header(object):
-    """One category's fold/tri-state header row, mixed into the same flat
-    ItemsSource as Row objects (see _build_display). `.rows` is only the
-    rows CURRENTLY VISIBLE under this header, i.e. post search filter --
-    that is the scope both the header's own checkbox and All/None/Invert
-    act on."""
-
-    def __init__(self, category, rows, expanded):
-        self.Category = category
-        self.rows = rows
-        self.Name = category
-        self.Count = u"{0}".format(sum(len(r.ids) for r in rows))
-        self.StateGlyph = _tri_glyph(self.tri_state())
-        self.Chevron = _CHEV_OPEN if expanded else _CHEV_SHUT
-        # Shared with Row through the one DataTemplate.
-        self.HeaderVis = u"Visible"
-        self.RowVis = u"Collapsed"
-        self.Display = u""
-        self.Keep = False
-
-    def tri_state(self):
-        vals = set(r.Keep for r in self.rows)
-        if len(vals) == 1:
-            return next(iter(vals))
-        return None
 
 
 def build_rows(doc, uidoc):
@@ -214,38 +132,51 @@ def build_rows(doc, uidoc):
     return rows
 
 
-def _build_display(rows, query, expand_state):
-    """Flat list mixing Header and Row items: the single source both the
-    ListBox and the header/footer actions read from. Rows come in already
-    sorted by category (build_rows), so a category change in the loop is
-    exactly where one bucket ends and the next begins. A category with no
-    row matching the filter is skipped entirely -- same as the old native
-    grouping used to hide an empty group. `expand_state` is a plain dict,
-    category name -> bool; a missing key means expanded (the default, so a
-    category nobody folded yet still opens showing everything)."""
+def _count(rows):
+    return u"{0}".format(sum(len(r.ids) for r in rows))
+
+
+def build_tree(rows, ticked, query):
+    """Category > family > type nodes for the rows matching the search. A
+    family with one type in the selection is one row ("Family : Type"); a
+    family with several opens into its types; an element with no family
+    (a system category) is a type row right under its category."""
     query = (query or u"").strip().lower()
-    display = []
-    bucket = []
-    current_cat = None
-
-    def flush():
-        if not bucket:
-            return
-        expanded = expand_state.get(current_cat, True)
-        display.append(Header(current_cat, list(bucket), expanded))
-        if expanded:
-            display.extend(bucket)
-
+    cats = {}
+    order = []
     for row in rows:
         if query and query not in row.search_text:
             continue
-        if row.Category != current_cat:
-            flush()
-            bucket = []
-            current_cat = row.Category
-        bucket.append(row)
-    flush()
-    return display
+        if row.Category not in cats:
+            cats[row.Category] = []
+            order.append(row.Category)
+        cats[row.Category].append(row)
+    roots = []
+    for cat in order:
+        cat_rows = cats[cat]
+        node = checktree.Node(cat, ticked, u"c:" + cat, note=_count(cat_rows))
+        fams = {}
+        fam_order = []
+        for r in cat_rows:
+            if r.Family not in fams:
+                fams[r.Family] = []
+                fam_order.append(r.Family)
+            fams[r.Family].append(r)
+        for fam in fam_order:
+            fam_rows = fams[fam]
+            if not fam or len(fam_rows) == 1:
+                for r in fam_rows:
+                    node.add(checktree.Node(r.Display, ticked, u"t:" + r.key,
+                                            key=r.key, item=r,
+                                            note=_count([r])))
+                continue
+            fnode = node.add(checktree.Node(
+                fam, ticked, u"f:{0}|{1}".format(cat, fam), note=_count(fam_rows)))
+            for r in fam_rows:
+                fnode.add(checktree.Node(r.Type, ticked, u"t:" + r.key,
+                                         key=r.key, item=r, note=_count([r])))
+        roots.append(node)
+    return roots
 
 
 # ---------------------------------------------------------------------------
@@ -254,68 +185,6 @@ def _build_display(rows, query, expand_state):
 
 _BODY = u"""
   <Grid>
-    <Grid.Resources>
-      <DataTemplate x:Key="RowTemplate">
-        <Grid>
-          <Border Visibility="{Binding HeaderVis}" Background="Transparent"
-                  Padding="2,14,2,4">
-            <DockPanel LastChildFill="True">
-              <TextBlock DockPanel.Dock="Right" Text="{Binding Count}"
-                         Foreground="#A6A199" FontSize="11"
-                         VerticalAlignment="Center"/>
-              <Border Tag="chev" Cursor="Hand" Padding="0,0,8,0">
-                <TextBlock Text="{Binding Chevron}" Foreground="#77736C"
-                           FontSize="11" VerticalAlignment="Center"/>
-              </Border>
-              <Border Tag="cat" Cursor="Hand" Padding="0,0,8,0">
-                <TextBlock Tag="stateTxt" Text="{Binding StateGlyph}"
-                           Foreground="#77736C" FontSize="12" Width="22"
-                           TextAlignment="Center" VerticalAlignment="Center"/>
-              </Border>
-              <TextBlock Text="{Binding Name}" Foreground="#A6A199"
-                         FontSize="10.5" FontWeight="Medium"
-                         VerticalAlignment="Center"/>
-            </DockPanel>
-          </Border>
-
-          <Border Visibility="{Binding RowVis}" Background="Transparent"
-                  Padding="10,7" Margin="0,1,0,0">
-            <DockPanel LastChildFill="True">
-              <CheckBox Style="{StaticResource BrandCheck}"
-                        IsChecked="{Binding Keep, Mode=TwoWay}"
-                        VerticalAlignment="Center" Margin="22,0,10,0"/>
-              <TextBlock DockPanel.Dock="Right" Text="{Binding Count}"
-                         Foreground="#A6A199" FontSize="12" Margin="10,0,0,0"
-                         VerticalAlignment="Center"/>
-              <TextBlock Text="{Binding Display}" Foreground="#202022"
-                         FontSize="13" VerticalAlignment="Center"
-                         TextTrimming="CharacterEllipsis"/>
-            </DockPanel>
-          </Border>
-        </Grid>
-      </DataTemplate>
-
-      <Style TargetType="ListBoxItem">
-        <Setter Property="Padding" Value="0"/>
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="Template">
-          <Setter.Value>
-            <ControlTemplate TargetType="ListBoxItem">
-              <Border x:Name="itemBorder" Background="{TemplateBinding Background}"
-                      CornerRadius="6">
-                <ContentPresenter/>
-              </Border>
-              <ControlTemplate.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                  <Setter TargetName="itemBorder" Property="Background" Value="__ROW_HOVER__"/>
-                </Trigger>
-              </ControlTemplate.Triggers>
-            </ControlTemplate>
-          </Setter.Value>
-        </Setter>
-      </Style>
-    </Grid.Resources>
-
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
@@ -328,87 +197,34 @@ _BODY = u"""
         <ColumnDefinition Width="Auto"/>
       </Grid.ColumnDefinitions>
       <TextBox x:Name="txtFilter" Grid.Column="0" Height="34" Margin="0,0,8,0"
-               ToolTip="Type to filter by category, family or type"/>
+               ToolTip="Type to filter by category, family or type. The groups with a match open."/>
       <Button x:Name="btnExpandAll" Grid.Column="1" Content="__CHEV_OPEN__ all"
               Style="{StaticResource BtnGhost}" Margin="0,0,6,0"
-              ToolTip="Expand every category"/>
+              ToolTip="Open every group"/>
       <Button x:Name="btnCollapseAll" Grid.Column="2" Content="__CHEV_SHUT__ all"
               Style="{StaticResource BtnGhost}"
-              ToolTip="Collapse every category"/>
+              ToolTip="Fold every group"/>
     </Grid>
 
-    <Border Grid.Row="1" CornerRadius="8" Background="#FFFFFF"
-            BorderBrush="#ECE9E4" BorderThickness="1" ClipToBounds="True">
-      <ListBox x:Name="lstRows"
-               ItemTemplate="{StaticResource RowTemplate}"
-               ScrollViewer.VerticalScrollBarVisibility="Auto"
-               SelectionMode="Single"
-               Background="Transparent" BorderThickness="0" Padding="8"/>
-    </Border>
+    __TREE__
   </Grid>
-"""
-# The row hover tint is the library's own token, injected here rather than
-# written as hex: it follows a retone of the accent.
-_BODY = _BODY.replace(u"__ROW_HOVER__", ui.ROW_HOVER)
-_BODY = _BODY.replace(u"__CHEV_OPEN__", _CHEV_OPEN)
-_BODY = _BODY.replace(u"__CHEV_SHUT__", _CHEV_SHUT)
+""".replace(u"__CHEV_OPEN__", checktree.CHEV_OPEN) \
+   .replace(u"__CHEV_SHUT__", checktree.CHEV_SHUT) \
+   .replace(u"__TREE__", checktree.grid_xaml("grid", 1))
 
 _FOOTER = u"""
   <Grid>
-    <TextBlock x:Name="lblCount" VerticalAlignment="Center" Foreground="#A6A199" FontSize="11.5"/>
+    <TextBlock x:Name="lblCount" VerticalAlignment="Center" Foreground="__MUTED__" FontSize="11.5"/>
     <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
       <Button x:Name="btnRefresh" Content="Refresh" Style="{StaticResource BtnGhost}"   Margin="0,0,8,0" ToolTip="Re-read what is selected in Revit now"/>
-      <Button x:Name="btnAll"     Content="All"     Style="{StaticResource BtnGhost}"   Margin="0,0,8,0" ToolTip="Check every row the filter shows"/>
-      <Button x:Name="btnNone"    Content="None"    Style="{StaticResource BtnGhost}"   Margin="0,0,8,0" ToolTip="Uncheck every row the filter shows"/>
-      <Button x:Name="btnInvert"  Content="Invert"  Style="{StaticResource BtnGhost}"   Margin="0,0,8,0" ToolTip="Invert every row the filter shows"/>
-      <Button x:Name="btnOK"      Content="Apply"   Style="{StaticResource BtnPrimary}" Margin="0,0,8,0" ToolTip="Select only the checked rows"/>
+      <Button x:Name="btnAll"     Content="All"     Style="{StaticResource BtnGhost}"   Margin="0,0,8,0" ToolTip="Tick every type the search shows"/>
+      <Button x:Name="btnNone"    Content="None"    Style="{StaticResource BtnGhost}"   Margin="0,0,8,0" ToolTip="Untick every type the search shows"/>
+      <Button x:Name="btnInvert"  Content="Invert"  Style="{StaticResource BtnGhost}"   Margin="0,0,8,0" ToolTip="Invert every type the search shows"/>
+      <Button x:Name="btnOK"      Content="Apply"   Style="{StaticResource BtnPrimary}" Margin="0,0,8,0" ToolTip="Select only the ticked types"/>
       <Button x:Name="btnCancel"  Content="Close"   Style="{StaticResource BtnGhost}"/>
     </StackPanel>
   </Grid>
-"""
-
-
-# ---------------------------------------------------------------------------
-# Visual-tree helper -- same walk-up-for-a-Tag idiom as lib/vtm.py's
-# _tag_of/_find_up, used to catch a click landing inside a shared DataTemplate.
-# ---------------------------------------------------------------------------
-
-def _tag_hit(src):
-    """Walk up from `src` (a click's OriginalSource) for a Border tagged
-    "chev" or "cat"; stop at the ListBoxItem, whatever tag it carries (a
-    click elsewhere in the row is not ours). Returns (tag, DataContext) or
-    (None, None)."""
-    node = src
-    while node is not None:
-        tag = getattr(node, "Tag", None)
-        if tag in (u"chev", u"cat"):
-            return tag, getattr(node, "DataContext", None)
-        if isinstance(node, ListBoxItem):
-            return None, None
-        try:
-            node = VisualTreeHelper.GetParent(node)
-        except Exception:
-            return None, None
-    return None, None
-
-
-def _find_tagged(root, tag):
-    """First visual DESCENDANT of `root` whose Tag == `tag`, or None. Same
-    family as `_tag_hit` (walk the visual tree by Tag), the other
-    direction: down from a container instead of up from a click."""
-    if root is None:
-        return None
-    if getattr(root, "Tag", None) == tag:
-        return root
-    try:
-        count = VisualTreeHelper.GetChildrenCount(root)
-    except Exception:
-        return None
-    for i in range(count):
-        found = _find_tagged(VisualTreeHelper.GetChild(root, i), tag)
-        if found is not None:
-            return found
-    return None
+""".replace(u"__MUTED__", ui.TEXT_MUTED)
 
 
 # ---------------------------------------------------------------------------
@@ -442,200 +258,109 @@ def open_window():
 
     win = ui.parse(
         TITLE,
-        u"Carve the selection down to the type: uncheck what goes, Apply",
+        u"Carve the selection down to the type: untick what goes, Apply",
         _BODY, _FOOTER,
-        width=520, height=620,
-        context=u"Unchecked rows stay here as a pool: check them again and Apply "
-                u"to bring them back. Double click a row to keep only that one "
-                u"within its category. The [x]/[ ]/[-] mark by a category name "
-                u"ticks or clears the whole category; the arrow next to it folds "
-                u"the category away.",
+        width=560, height=640,
+        context=u"Unticked types stay here as a pool: tick them again and Apply "
+                u"to bring them back. Double click a type to keep only that one "
+                u"within its category. The tick on a category or a family ticks "
+                u"or clears all of it; the arrow next to it opens it.",
     )
 
     txt_filter = win.FindName("txtFilter")
-    lst_rows = win.FindName("lstRows")
     lbl_count = win.FindName("lblCount")
-    btn_expand_all = win.FindName("btnExpandAll")
-    btn_collapse_all = win.FindName("btnCollapseAll")
-    btn_refresh = win.FindName("btnRefresh")
-    btn_all = win.FindName("btnAll")
-    btn_none = win.FindName("btnNone")
-    btn_invert = win.FindName("btnInvert")
-    btn_ok = win.FindName("btnOK")
-    btn_cancel = win.FindName("btnCancel")
 
-    # `expand`: category name -> bool, missing key means expanded (default).
-    state = {'rows': rows, 'expand': {}}
+    # Every row starts ticked: the window opens keeping the whole selection.
+    state = {'rows': rows, 'ticked': set(r.key for r in rows)}
 
     def update_count():
         all_rows = state['rows']
-        kept = sum(len(r.ids) for r in all_rows if r.Keep)
+        kept = sum(len(r.ids) for r in all_rows if r.key in state['ticked'])
         total = sum(len(r.ids) for r in all_rows)
         if not all_rows:
             lbl_count.Text = u"Nothing selected in Revit. Select something and Refresh."
         else:
-            lbl_count.Text = u"{0} of {1} elements kept, {2} rows".format(
+            lbl_count.Text = u"{0} of {1} elements kept, {2} types".format(
                 kept, total, len(all_rows))
 
-    def query_text():
-        return (txt_filter.Text or u'').strip().lower()
-
-    def visible_rows():
-        """Rows the filter box currently shows: with an empty box that is
-        every row, with something typed only the rows that match -- the
-        exact scope All/None/Invert (and each header's own checkbox) act
-        on (QA bug 2: they used to act on the whole selection even with a
-        filter hiding most of it)."""
-        query = query_text()
-        if not query:
-            return list(state['rows'])
-        return [r for r in state['rows'] if query in r.search_text]
+    tree = checktree.Tree(win.FindName("grid"), on_tick=update_count)
 
     def rebuild():
-        """Single choke point: recompute the flat Header+Row list from
-        state['rows'] + the filter text + the fold state, and rebind. Every
-        handler below ends in this, so the header tri-state/chevron and the
-        footer count are never stale."""
-        display = _build_display(state['rows'], txt_filter.Text, state['expand'])
-        lst_rows.ItemsSource = display
+        roots = build_tree(state['rows'], state['ticked'], txt_filter.Text)
+        tree.show(roots, open_all=bool((txt_filter.Text or u"").strip())
+                  or len(roots) == 1)
         update_count()
 
-    def on_filter_changed(sender, e):
-        rebuild()
-
-    def _repaint_header(category):
-        """Recompute one header's tri-state and push the new glyph onto
-        its live TextBlock, without touching ItemsSource. Used after a
-        single row's Keep flips (see on_check_changed for why rebuild()
-        cannot be that path's ending)."""
-        for item in lst_rows.Items:
-            if isinstance(item, Header) and item.Category == category:
-                item.StateGlyph = _tri_glyph(item.tri_state())
-                container = lst_rows.ItemContainerGenerator.ContainerFromItem(item)
-                if container is not None:
-                    txt = _find_tagged(container, u"stateTxt")
-                    if txt is not None:
-                        txt.Text = item.StateGlyph
-                # Virtualized out of view: the object itself now carries the
-                # right glyph, so whenever it scrolls back in (or the next
-                # rebuild() runs) the binding reads the fresh value.
-                return
-
-    def on_check_changed(sender, e):
-        # The checkbox binding already wrote Keep. Do NOT call rebuild()
-        # here: reassigning ItemsSource regenerates every container, which
-        # pushes each checked row's Keep into a BRAND NEW CheckBox via the
-        # binding, which raises Checked again, landing right back here --
-        # unbounded recursion, a real StackOverflow with as few as one row
-        # (found in review; reproduced offline, never with zero
-        # rows -- no CheckBox, no event to loop on). Only two things can be
-        # stale after ONE row's Keep flips: the footer count and the
-        # tri-state mark of that row's own category header. Update both in
-        # place; a full rebuild() here would also reset the scroll position
-        # on every single click.
-        update_count()
-        row = getattr(e.OriginalSource, "DataContext", None)
-        if isinstance(row, Row):
-            _repaint_header(row.Category)
-
-    def on_all(sender, e):
-        for r in visible_rows():
-            r.Keep = True
-        rebuild()
-
-    def on_none(sender, e):
-        for r in visible_rows():
-            r.Keep = False
-        rebuild()
+    def visible_rows():
+        """The rows the search shows: what All/None/Invert act on."""
+        return [l.item for l in tree.leaves()]
 
     def on_invert(sender, e):
+        ticked = state['ticked']
         for r in visible_rows():
-            r.Keep = not r.Keep
-        rebuild()
+            if r.key in ticked:
+                ticked.discard(r.key)
+            else:
+                ticked.add(r.key)
+        for n in tree.roots:
+            n.touch()
+        update_count()
 
     def on_double_click(sender, e):
-        """Keep only the row under the mouse, among the rows of ITS OWN
+        """Keep only the type under the mouse among the types of ITS OWN
         category: the fast way to isolate one type without losing the rest
-        of the selection (QA improvement 3: it used to uncheck every other
-        category too, not just the sibling rows of the one clicked)."""
-        row = lst_rows.SelectedItem
-        if not isinstance(row, Row):
+        of the selection."""
+        if checktree.on_checkbox(e.OriginalSource):
             return
+        node = tree.grid.SelectedItem
+        if node is None or node.key is None:
+            return
+        row = node.item
         for r in state['rows']:
             if r.Category == row.Category:
-                r.Keep = (r is row)
-        rebuild()
-
-    def on_list_mouse_down(sender, e):
-        tag, header = _tag_hit(e.OriginalSource)
-        if tag is None or not isinstance(header, Header):
-            return
-        e.Handled = True
-        if tag == u"chev":
-            state['expand'][header.Category] = not state['expand'].get(
-                header.Category, True)
-        else:  # "cat" -- the tri-state glyph: click resolves to fully
-            # checked unless it is already fully checked, then it resolves
-            # to fully unchecked (never lands on "mixed") -- only touching
-            # the rows the filter currently shows under that header.
-            newval = not (header.tri_state() is True)
-            for r in header.rows:
-                r.Keep = newval
-        rebuild()
-
-    def on_expand_all(sender, e):
-        for r in state['rows']:
-            state['expand'][r.Category] = True
-        rebuild()
-
-    def on_collapse_all(sender, e):
-        for r in state['rows']:
-            state['expand'][r.Category] = False
-        rebuild()
+                if r is row:
+                    state['ticked'].add(r.key)
+                else:
+                    state['ticked'].discard(r.key)
+        for n in tree.roots:
+            n.touch()
+        update_count()
 
     def on_refresh(sender, e):
         def work(uiapp):
             # Reading the selection and the elements is API work: inside
             # the ExternalEvent, with the UIDocument Revit hands us.
             state['rows'] = build_rows(doc, uiapp.ActiveUIDocument)
+            state['ticked'].clear()
+            state['ticked'].update(r.key for r in state['rows'])
             rebuild()
         modeless.run(work, doc=doc, title=TITLE)
 
     def on_ok(sender, e):
         keep = []
         for r in state['rows']:
-            if r.Keep:
+            if r.key in state['ticked']:
                 keep.extend(r.ids)
         ids = List[ElementId](keep)
 
         def work(uiapp):
             # The window stays open: the pool of rows is kept, so an
-            # unchecked type can be checked again and applied back.
+            # unticked type can be ticked again and applied back.
             uiapp.ActiveUIDocument.Selection.SetElementIds(ids)
             update_count()
 
         modeless.run(work, doc=doc, title=TITLE)
 
-    def on_cancel(sender, e):
-        win.Close()
-
-    txt_filter.TextChanged += on_filter_changed
-    lst_rows.MouseDoubleClick += on_double_click
-    # Checked/Unchecked bubble from a row's CheckBox up to the list: one
-    # handler on the list keeps the footer count and that row's header
-    # mark live, in place (see on_check_changed for why it never rebuilds).
-    lst_rows.AddHandler(ToggleButton.CheckedEvent, RoutedEventHandler(on_check_changed))
-    lst_rows.AddHandler(ToggleButton.UncheckedEvent, RoutedEventHandler(on_check_changed))
-    lst_rows.AddHandler(UIElement.PreviewMouseLeftButtonDownEvent,
-                        MouseButtonEventHandler(on_list_mouse_down), True)
-    btn_expand_all.Click += on_expand_all
-    btn_collapse_all.Click += on_collapse_all
-    btn_refresh.Click += on_refresh
-    btn_all.Click += on_all
-    btn_none.Click += on_none
-    btn_invert.Click += on_invert
-    btn_ok.Click += on_ok
-    btn_cancel.Click += on_cancel
+    txt_filter.TextChanged += lambda s, e: rebuild()
+    tree.grid.MouseDoubleClick += on_double_click
+    win.FindName("btnExpandAll").Click += lambda s, e: tree.fold_all(True)
+    win.FindName("btnCollapseAll").Click += lambda s, e: tree.fold_all(False)
+    win.FindName("btnRefresh").Click += on_refresh
+    win.FindName("btnAll").Click += lambda s, e: tree.set_all(True)
+    win.FindName("btnNone").Click += lambda s, e: tree.set_all(False)
+    win.FindName("btnInvert").Click += on_invert
+    win.FindName("btnOK").Click += on_ok
+    win.FindName("btnCancel").Click += lambda s, e: win.Close()
 
     rebuild()
     modeless.show(win, TITLE, doc=doc)

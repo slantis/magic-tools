@@ -13,6 +13,7 @@ __persistentengine__ = True
 
 import traceback
 
+import checktree
 import selmgr
 import usage
 
@@ -24,6 +25,7 @@ import usage
 # (same "shared engine does not reread lib/" gotcha as lib/vgrow.py, which
 # every one of its callers reloads for the same reason).
 try:
+    reload(checktree)   # the tree selmgr.py draws with, same reason
     reload(selmgr)
 except Exception:
     pass

@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
 __title__ = "Grid\nSync"
 __author__ = "slantis"
-__doc__ = "Copies grid 2D extents from the active view to views selected in a window with live filters (scope box, on sheet, print set). 1. Select grids in the active view. 2. Run the tool, apply filters and pick target views."
+__doc__ = "Copies the extents of the selected grids, as the active view shows them (2D or 3D), to the views you tick in a tree grouped by view type, with filters (same scope box, on a sheet, in a print set) and a search. 1. Select grids in the active view. 2. Run the tool, filter and tick the target views."
 
 import traceback
 
 from slantisui import ui
+import checktree
 import usage
 
 from Autodesk.Revit.DB import (
@@ -17,18 +18,24 @@ from Autodesk.Revit.DB import (
 )
 from pyrevit import revit, DB, script
 
-from System.Windows.Controls import CheckBox, ComboBox, ComboBoxItem, ListBoxItem
-from System.Windows import Thickness, Visibility
+from System.Windows import Visibility
 
 doc    = revit.doc
 uidoc  = revit.uidoc
 logger = script.get_logger()
 
-SUPPORTED_VIEW_TYPES = [
-    ViewType.FloorPlan, ViewType.CeilingPlan,
-    ViewType.EngineeringPlan, ViewType.AreaPlan,
-    ViewType.Elevation, ViewType.Section,
+TITLE = "Grid Sync"
+
+# The view types a grid can be set in, in the order their groups show.
+VIEW_GROUPS = [
+    (ViewType.FloorPlan,       u"Floor Plans"),
+    (ViewType.CeilingPlan,     u"Ceiling Plans"),
+    (ViewType.EngineeringPlan, u"Structural Plans"),
+    (ViewType.AreaPlan,        u"Area Plans"),
+    (ViewType.Elevation,       u"Elevations"),
+    (ViewType.Section,         u"Sections"),
 ]
+SUPPORTED_VIEW_TYPES = [vt for vt, _ in VIEW_GROUPS]
 
 # ── Revit helpers ─────────────────────────────────────────────────────────────
 
@@ -59,7 +66,7 @@ def get_all_valid_views(exclude_id=None):
          if not v.IsTemplate
          and v.ViewType in SUPPORTED_VIEW_TYPES
          and (exclude_id is None or v.Id != exclude_id)],
-        key=lambda v: (str(v.ViewType), v.Name)
+        key=lambda v: v.Name.lower()
     )
 
 def get_views_on_sheets():
@@ -89,6 +96,39 @@ def get_print_sets():
         sets.append((vss.Name, view_ids))
     return sorted(sets, key=lambda x: x[0])
 
+def _first_curve(grid, extent_type, view):
+    try:
+        curves = grid.GetCurvesInView(extent_type, view)
+    except Exception:
+        return None
+    if curves and curves.Count > 0:
+        return curves[0]
+    return None
+
+def source_curve(grid, source_view):
+    """The grid's line as the source view shows it, end by end. An end set to
+    2D in that view sits where the view-specific curve says; an end left in
+    3D (Model) sits where the model curve says. Reading the view-specific
+    curve alone is wrong for a 3D end: Revit may have no such curve (the grid
+    was never set to 2D there), or keep an old, hidden one from the last time
+    it was 2D, which is not what the view draws."""
+    vs = _first_curve(grid, DatumExtentType.ViewSpecific, source_view)
+    md = _first_curve(grid, DatumExtentType.Model, source_view)
+    if vs is None and md is None:
+        return None
+    points = []
+    for i, end in enumerate((DatumEnds.End0, DatumEnds.End1)):
+        try:
+            is_3d = grid.GetDatumExtentTypeInView(end, source_view) == DatumExtentType.Model
+        except Exception:
+            is_3d = vs is None
+        curve = md if (is_3d and md is not None) or vs is None else vs
+        points.append(curve.GetEndPoint(i))
+    try:
+        return Line.CreateBound(points[0], points[1])
+    except Exception:
+        return md or vs
+
 def clamp_curve_to_3d(src_curve, grid, target_view):
     model_curves = grid.GetCurvesInView(DatumExtentType.Model, target_view)
     if not model_curves or model_curves.Count == 0:
@@ -109,252 +149,192 @@ def clamp_curve_to_3d(src_curve, grid, target_view):
     return Line.CreateBound(origin + direction.Multiply(c0),
                             origin + direction.Multiply(c1))
 
-def copy_2d_extents(grid, source_view, target_view):
-    curves = grid.GetCurvesInView(DatumExtentType.ViewSpecific, source_view)
-    if not curves or curves.Count == 0:
-        return False, "no ViewSpecific curve in source view"
-    safe = clamp_curve_to_3d(curves[0], grid, target_view)
+def copy_2d_extents(src, grid, target_view):
+    """Draw `grid` in `target_view` along `src` (from source_curve), clamped
+    to the grid's 3D extents there. Returns (ok, message, clamped)."""
+    safe = clamp_curve_to_3d(src, grid, target_view)
+    clamped = abs(src.Length - safe.Length) > 1e-6
     try:
         grid.SetDatumExtentType(DatumEnds.End0, target_view, DatumExtentType.ViewSpecific)
         grid.SetDatumExtentType(DatumEnds.End1, target_view, DatumExtentType.ViewSpecific)
         grid.SetCurveInView(DatumExtentType.ViewSpecific, target_view, safe)
-        return True, ""
+        return True, "", clamped
     except Exception as ex:
-        return False, str(ex)
+        return False, str(ex), False
 
 # ── View item ────────────────────────────────────────────────────────────────
 
 class ViewItem(object):
-    def __init__(self, view, sb_match, on_sheet, print_set_ids):
+    def __init__(self, view, sb_name, sb_match, on_sheet, print_set_ids):
         self.view       = view
+        self.sb_name    = sb_name
         self.sb_match   = sb_match
         self.on_sheet   = on_sheet
         self.print_sets = print_set_ids
-        self.label      = u"[{}]  {}".format(str(view.ViewType), view.Name)
+        self.search     = view.Name.lower()
 
 # ── XAML ─────────────────────────────────────────────────────────────────────
 
-_BODY = """
+_BODY = u"""
   <Grid>
-    <!-- The CheckBox style is gone: the library styles checkboxes. The ListBox
-         pair stays because the library does not cover ListBox, the same bespoke
-         case as the Print Set Manager panel, and is styled to match it. -->
-    <Grid.Resources>
-      <Style TargetType="ListBox">
-        <Setter Property="Background"      Value="Transparent"/>
-        <Setter Property="BorderThickness" Value="0"/>
-        <Setter Property="Padding"         Value="0"/>
-      </Style>
-      <Style TargetType="ListBoxItem">
-        <Setter Property="Foreground"      Value="#202022"/>
-        <Setter Property="Padding"         Value="10,9"/>
-        <Setter Property="Background"      Value="Transparent"/>
-        <Setter Property="BorderThickness" Value="0"/>
-        <Setter Property="FontSize"        Value="13"/>
-        <Style.Triggers>
-          <Trigger Property="IsMouseOver" Value="True">
-            <Setter Property="Background" Value="__ROW_HOVER__"/>
-          </Trigger>
-          <Trigger Property="IsSelected" Value="True">
-            <Setter Property="Background" Value="__ROW_SEL__"/>
-          </Trigger>
-        </Style.Triggers>
-      </Style>
-    </Grid.Resources>
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
 
-    <!-- Filter checkboxes — added dynamically -->
-    <StackPanel x:Name="filterRow" Grid.Row="0"
-                Orientation="Horizontal" Margin="0,0,0,8"/>
+    <WrapPanel Grid.Row="0" Margin="0,0,0,12">
+      <StackPanel Orientation="Horizontal" Margin="0,0,16,0">
+        <CheckBox x:Name="chkScopeBox" Content="Same scope box" VerticalAlignment="Center"
+                  ToolTip="Only the views that use the same scope box as the active view"/>
+        <TextBlock x:Name="lblScopeBox" Foreground="__MUTED__" FontSize="11.5"
+                   VerticalAlignment="Center" Margin="8,0,0,0"/>
+      </StackPanel>
+      <CheckBox x:Name="chkOnSheet" Content="On a sheet" VerticalAlignment="Center"
+                Margin="0,0,16,0" ToolTip="Only the views placed on a sheet"/>
+      <StackPanel Orientation="Horizontal">
+        <CheckBox x:Name="chkPrintSet" Content="In print set" VerticalAlignment="Center"
+                  ToolTip="Only the views on the sheets of the print set picked next to it"/>
+        <ComboBox x:Name="cmbPrintSet" Width="200" Margin="8,0,0,0"
+                  VerticalAlignment="Center" Visibility="Collapsed"/>
+        <TextBlock x:Name="lblPrintSet" Foreground="__MUTED__" FontSize="11.5"
+                   VerticalAlignment="Center" Margin="8,0,0,0" Visibility="Collapsed"
+                   Text="no print sets in this model"/>
+      </StackPanel>
+    </WrapPanel>
 
-    <!-- Search -->
-    <TextBox x:Name="txtSearch" Grid.Row="1"
-             Margin="0,0,0,8" ToolTip="Search views..."/>
+    <TextBox x:Name="txtSearch" Grid.Row="1" Height="34" Margin="0,0,0,12"
+             ToolTip="Type to filter by view name. The groups with a match open."/>
 
-    <!-- Views list -->
-    <ListBox x:Name="lstViews" Grid.Row="2"
-             SelectionMode="Extended"
-             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-             ScrollViewer.VerticalScrollBarVisibility="Auto"/>
+    __TREE__
   </Grid>
-"""
+""".replace(u"__MUTED__", ui.TEXT_MUTED).replace(u"__TREE__", checktree.grid_xaml("grid", 2))
 
-_FOOTER = """
+_FOOTER = u"""
   <Grid>
-    <StackPanel HorizontalAlignment="Left" Orientation="Horizontal"
-                VerticalAlignment="Center">
-      <TextBlock x:Name="txtCount"    Foreground="#A6A199" FontSize="11.5" VerticalAlignment="Center"/>
-      <TextBlock Text="   |   "       Foreground="#C9C4BC" FontSize="11.5" VerticalAlignment="Center"/>
-      <TextBlock x:Name="txtSelected" Foreground="#A6A199" FontSize="11.5" VerticalAlignment="Center"/>
-    </StackPanel>
+    <TextBlock x:Name="txtCount" VerticalAlignment="Center" Foreground="__MUTED__"
+               FontSize="11.5" HorizontalAlignment="Left"/>
     <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
-      <Button x:Name="btnAll"    Content="Select all"       Style="{StaticResource BtnGhost}"   Margin="0,0,8,0"/>
-      <Button x:Name="btnNone"   Content="Clear"            Style="{StaticResource BtnGhost}"   Margin="0,0,8,0"/>
-      <Button x:Name="btnRun"    Content="Match Extensions" Style="{StaticResource BtnPrimary}" Margin="0,0,8,0"/>
-      <Button x:Name="btnCancel" Content="Cancel"           Style="{StaticResource BtnGhost}"/>
+      <Button x:Name="btnAll"    Content="Select all"    Style="{StaticResource BtnGhost}"   Margin="0,0,8,0"
+              ToolTip="Tick every view the filters and the search show"/>
+      <Button x:Name="btnNone"   Content="Clear"         Style="{StaticResource BtnGhost}"   Margin="0,0,8,0"/>
+      <Button x:Name="btnRun"    Content="Match Extents" Style="{StaticResource BtnPrimary}" Margin="0,0,8,0"/>
+      <Button x:Name="btnCancel" Content="Cancel"        Style="{StaticResource BtnGhost}"/>
     </StackPanel>
   </Grid>
-"""
-
-# Selection tints come from the library, which derives them from ACCENT. Writing
-# them as hex here would leave them behind the next time the accent moves.
-_BODY = (_BODY.replace("__ROW_HOVER__", ui.ROW_HOVER)
-              .replace("__ROW_SEL__",   ui.ROW_SEL))
+""".replace(u"__MUTED__", ui.TEXT_MUTED)
 
 # ── Form controller ──────────────────────────────────────────────────────────
 
 class MatchGridForm(object):
 
-    def __init__(self, win, all_view_items, source_sb_id, source_sb_name,
-                 print_sets, grids):
+    def __init__(self, win, all_view_items, has_scope_box, print_sets):
         self.win    = win
         self.result = None
 
-        self._all_items      = all_view_items
-        self._source_sb_id   = source_sb_id
-        self._source_sb_name = source_sb_name
-        self._print_sets     = print_sets
-        self._grids          = grids
+        self._all_items  = all_view_items
+        self._has_sb     = has_scope_box
+        self._ticked     = set()     # UniqueIds of the ticked views
+        self._shown      = []
 
-        # Named elements
-        self.filterRow   = win.FindName("filterRow")
-        self.txtSearch   = win.FindName("txtSearch")
-        self.lstViews    = win.FindName("lstViews")
-        self.txtCount    = win.FindName("txtCount")
-        self.txtSelected = win.FindName("txtSelected")
-        self.btnAll      = win.FindName("btnAll")
-        self.btnNone     = win.FindName("btnNone")
-        self.btnRun      = win.FindName("btnRun")
-        self.btnCancel   = win.FindName("btnCancel")
+        f = win.FindName
+        self.chkScopeBox = f("chkScopeBox")
+        self.lblScopeBox = f("lblScopeBox")
+        self.chkOnSheet  = f("chkOnSheet")
+        self.chkPrintSet = f("chkPrintSet")
+        self.cmbPrintSet = f("cmbPrintSet")
+        self.lblPrintSet = f("lblPrintSet")
+        self.txtSearch   = f("txtSearch")
+        self.txtCount    = f("txtCount")
+        self.tree = checktree.Tree(f("grid"), on_tick=self._update_count)
 
-        # Build filter checkboxes
-        self.chkScopeBox = self._make_cb(u"▣  Scope Box")
-        self.chkOnSheet  = self._make_cb(u"□  On Sheet")
-        self.chkPrintSet = self._make_cb(u"⎙  Print Set")
-
-        if source_sb_id == ElementId.InvalidElementId:
+        # A filter that cannot apply says why, next to it, instead of a box
+        # that is grey with no reason.
+        if not has_scope_box:
             self.chkScopeBox.IsEnabled = False
-            self.chkScopeBox.Opacity   = 0.4
-
-        # Print set combobox
-        self.cmbPrintSet            = ComboBox()
-        self.cmbPrintSet.Width      = 180
-        self.cmbPrintSet.Margin     = Thickness(8, 0, 0, 0)
-        self.cmbPrintSet.Visibility = Visibility.Collapsed
-        self.cmbPrintSet.IsEnabled  = False
-
+            self.lblScopeBox.Text = u"the active view has no scope box"
         if print_sets:
             for ps_name, _ in print_sets:
-                it = ComboBoxItem()
-                it.Content = ps_name
-                self.cmbPrintSet.Items.Add(it)
+                self.cmbPrintSet.Items.Add(ps_name)
             self.cmbPrintSet.SelectedIndex = 0
         else:
             self.chkPrintSet.IsEnabled = False
-            self.chkPrintSet.Opacity   = 0.4
+            self.lblPrintSet.Visibility = Visibility.Visible
 
-        self.filterRow.Children.Add(self.chkScopeBox)
-        self.filterRow.Children.Add(self.chkOnSheet)
-        self.filterRow.Children.Add(self.chkPrintSet)
-        self.filterRow.Children.Add(self.cmbPrintSet)
+        self._refresh()
 
-        self._refresh_list()
-
-        # Wire events
-        self.chkScopeBox.Checked          += self._on_filter_changed
-        self.chkScopeBox.Unchecked        += self._on_filter_changed
-        self.chkOnSheet.Checked           += self._on_filter_changed
-        self.chkOnSheet.Unchecked         += self._on_filter_changed
-        self.chkPrintSet.Checked          += self._on_printset_checked
-        self.chkPrintSet.Unchecked        += self._on_filter_changed
-        self.cmbPrintSet.SelectionChanged += self._on_filter_changed
-        self.txtSearch.TextChanged        += self._on_filter_changed
-        self.lstViews.SelectionChanged    += self._on_selection_changed
-        self.btnAll.Click    += lambda s, e: self.lstViews.SelectAll()
-        self.btnNone.Click   += lambda s, e: self.lstViews.UnselectAll()
-        self.btnRun.Click    += self._on_run
-        self.btnCancel.Click += lambda s, e: win.Close()
-
-    def _make_cb(self, label):
-        cb            = CheckBox()
-        cb.Content    = label
-        cb.IsChecked  = False
-        cb.Margin     = Thickness(0, 0, 14, 0)
-        return cb
-
-    def _active_print_set_name(self):
-        sel = self.cmbPrintSet.SelectedItem
-        return sel.Content if sel else None
+        self.chkScopeBox.Click            += self._on_filter
+        self.chkOnSheet.Click             += self._on_filter
+        self.chkPrintSet.Click            += self._on_printset
+        self.cmbPrintSet.SelectionChanged += self._on_filter
+        self.txtSearch.TextChanged        += self._on_filter
+        f("btnAll").Click    += lambda s, e: self.tree.set_all(True)
+        f("btnNone").Click   += lambda s, e: self.tree.set_all(False)
+        f("btnRun").Click    += self._on_run
+        f("btnCancel").Click += lambda s, e: win.Close()
 
     def _filtered_items(self):
         items = list(self._all_items)
-
-        if self.chkScopeBox.IsChecked and self._source_sb_id != ElementId.InvalidElementId:
+        if self.chkScopeBox.IsChecked and self._has_sb:
             items = [i for i in items if i.sb_match]
-
         if self.chkOnSheet.IsChecked:
             items = [i for i in items if i.on_sheet]
-
         if self.chkPrintSet.IsChecked:
-            ps_name = self._active_print_set_name()
+            ps_name = self.cmbPrintSet.SelectedItem
             if ps_name:
                 items = [i for i in items if ps_name in i.print_sets]
-
-        query = self.txtSearch.Text.strip().lower()
+        query = (self.txtSearch.Text or u"").strip().lower()
         if query:
-            items = [i for i in items if query in i.label.lower()]
-
+            items = [i for i in items if query in i.search]
         return items
 
-    def _refresh_list(self):
-        prev_selected = set(li.Tag for li in self.lstViews.SelectedItems)
+    def _refresh(self):
+        items = self._filtered_items()
+        self._shown = items
+        by_type = {}
+        for it in items:
+            by_type.setdefault(it.view.ViewType, []).append(it)
+        roots = []
+        for vt, label in VIEW_GROUPS:
+            group = by_type.get(vt)
+            if not group:
+                continue
+            node = checktree.Node(label, self._ticked, u"g:" + label,
+                                  note=u"{}".format(len(group)))
+            for it in group:
+                vid = it.view.UniqueId
+                node.add(checktree.Node(it.view.Name, self._ticked,
+                                        u"v:" + vid, key=vid, item=it,
+                                        note=it.sb_name or u""))
+            roots.append(node)
+        query = (self.txtSearch.Text or u"").strip()
+        self.tree.show(roots, open_all=bool(query))
+        self._update_count()
 
-        self.lstViews.Items.Clear()
-        filtered = self._filtered_items()
+    def _picked(self):
+        """The ticked views among the ones the filters and the search show."""
+        return [i.view for i in self._shown
+                if i.view.UniqueId in self._ticked]
 
-        for item in filtered:
-            li = ListBoxItem()
-            if (not self.chkScopeBox.IsChecked
-                    and self._source_sb_id != ElementId.InvalidElementId
-                    and item.sb_match):
-                li.Content = u"●  " + item.label
-            else:
-                li.Content = u"     " + item.label
-            li.Tag = item.view.Id
-            self.lstViews.Items.Add(li)
-            if item.view.Id in prev_selected:
-                li.IsSelected = True
+    def _update_count(self):
+        n = len(self._picked())
+        self.txtCount.Text = u"{} view{} ticked   |   {} of {} shown".format(
+            n, u"" if n == 1 else u"s", len(self._shown), len(self._all_items))
 
-        total = len(self._all_items)
-        shown = len(filtered)
-        self.txtCount.Text = u"{} / {} views".format(shown, total)
-        self._update_selected_label()
+    def _on_filter(self, s, e):
+        self._refresh()
 
-    def _update_selected_label(self):
-        n = self.lstViews.SelectedItems.Count
-        self.txtSelected.Text = u"{} view{} selected".format(n, "s" if n != 1 else "")
-
-    def _on_filter_changed(self, s, e):
-        self._refresh_list()
-
-    def _on_printset_checked(self, s, e):
-        self.cmbPrintSet.IsEnabled  = True
-        self.cmbPrintSet.Visibility = Visibility.Visible
-        self._refresh_list()
-
-    def _on_selection_changed(self, s, e):
-        self._update_selected_label()
+    def _on_printset(self, s, e):
+        self.cmbPrintSet.Visibility = (Visibility.Visible if self.chkPrintSet.IsChecked
+                                       else Visibility.Collapsed)
+        self._refresh()
 
     def _on_run(self, s, e):
-        selected_ids = [li.Tag for li in self.lstViews.SelectedItems]
-        if not selected_ids:
-            ui.alert("Select at least one target view.", title="Grid Sync")
+        views = self._picked()
+        if not views:
+            ui.alert("Tick at least one target view.", title=TITLE)
             return
-        self.result = selected_ids
+        self.result = views
         self.win.Close()
 
     def show(self):
@@ -369,7 +349,7 @@ def main():
         ui.alert(
             "The active view is a View Template.\n"
             "Open a floor plan, section, or elevation first.",
-            title="Grid Sync"
+            title=TITLE
         )
         script.exit()
 
@@ -378,29 +358,29 @@ def main():
         ui.alert(
             "No grids selected.\n\n"
             "Select grids in the active view and run the tool again.",
-            title="Grid Sync"
+            title=TITLE
         )
         script.exit()
 
     candidate_views = get_all_valid_views(exclude_id=active_view.Id)
     if not candidate_views:
-        ui.alert("No other valid views found in the project.", title="Grid Sync")
+        ui.alert("No other valid views found in the project.", title=TITLE)
         script.exit()
 
     source_sb_id    = get_scope_box_id(active_view)
     source_sb_name  = get_scope_box_name(source_sb_id)
+    has_sb          = source_sb_id != ElementId.InvalidElementId
     views_on_sheets = get_views_on_sheets()
     print_sets      = get_print_sets()
 
     all_items = []
     for v in candidate_views:
-        sb_match    = (get_scope_box_id(v) == source_sb_id
-                       and source_sb_id != ElementId.InvalidElementId)
+        sb_id       = get_scope_box_id(v)
+        sb_match    = has_sb and sb_id == source_sb_id
         on_sheet    = v.Id in views_on_sheets
         in_ps_names = set(ps_name for ps_name, ps_ids in print_sets if v.Id in ps_ids)
-        all_items.append(ViewItem(v, sb_match, on_sheet, in_ps_names))
-
-    id_to_view = {v.Id: v for v in candidate_views}
+        all_items.append(ViewItem(v, get_scope_box_name(sb_id), sb_match,
+                                  on_sheet, in_ps_names))
 
     # The subtitle is composed here and passed in, rather than poked into the
     # title bar afterwards: the chrome belongs to the library, and its internal
@@ -412,33 +392,37 @@ def main():
     )
 
     win = ui.parse(
-        "Grid Sync",
+        TITLE,
         subtitle,
         _BODY, _FOOTER,
         width=700, height=640,
     )
 
-    form = MatchGridForm(
-        win, all_items, source_sb_id, source_sb_name,
-        print_sets, grids
-    )
+    form = MatchGridForm(win, all_items, has_sb, print_sets)
     form.show()
 
-    if not form.result:
-        return
-
-    target_views = [id_to_view[eid] for eid in form.result if eid in id_to_view]
+    target_views = form.result
     if not target_views:
         return
+
+    # The line of each grid as the active view shows it, read once. A grid
+    # with no line in the active view (hidden there) is the only one left out.
+    sources = {}
+    errors  = []
+    for grid in grids:
+        src = source_curve(grid, active_view)
+        if src is None:
+            errors.append(u"Grid '{}': not drawn in the active view".format(grid.Name))
+        else:
+            sources[grid.Id] = src
 
     # ── Transaction ───────────────────────────────────────────────────────────
     ok_count      = 0
     clamped_count = 0
     skip_count    = 0
-    errors        = []
     skipped_detail = []
 
-    with Transaction(doc, "Grid Sync") as t:
+    with Transaction(doc, TITLE) as t:
         t.Start()
 
         for target_view in target_views:
@@ -451,21 +435,16 @@ def main():
             }
 
             for grid in grids:
+                src = sources.get(grid.Id)
+                if src is None:
+                    continue
                 if grid.Id not in visible_grid_ids:
                     skip_count += 1
                     skipped_detail.append(u"Grid '{}' not visible in '{}'".format(
                         grid.Name, target_view.Name))
                     continue
 
-                src_curves  = grid.GetCurvesInView(DatumExtentType.ViewSpecific, active_view)
-                was_clamped = False
-                if src_curves and src_curves.Count > 0:
-                    sc = src_curves[0]
-                    cc = clamp_curve_to_3d(sc, grid, target_view)
-                    if abs(sc.Length - cc.Length) > 1e-6:
-                        was_clamped = True
-
-                success, msg = copy_2d_extents(grid, active_view, target_view)
+                success, msg, was_clamped = copy_2d_extents(src, grid, target_view)
                 if success:
                     ok_count += 1
                     if was_clamped:
@@ -501,7 +480,7 @@ def main():
         lines += [u"", u"Skipped (grid not visible in view):"]
         lines += [u"  - " + s for s in skipped_detail]
 
-    ui.alert(u"\n".join(lines), title="Grid Sync")
+    ui.alert(u"\n".join(lines), title=TITLE)
 
 
 with usage.tool_run(__file__) as run:
