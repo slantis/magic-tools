@@ -132,10 +132,13 @@ A new tab called **Magic-tools** appears in the ribbon, with two panels:
 description of each one. Click the star next to a tool to put it on the Favorites panel,
 click it again to take it off. Your stars are saved for your Windows user.
 
+![The All Magic Tools window: tools grouped by use, a star on each tool, and the Share usage data checkbox at the bottom](readme/install/all-magic-tools.png)
+
 **Usage data.** The first time you click a Magic Tools button, a window asks whether you
 want to share usage data (which tool ran, how long it took, whether it worked; never
 names of people, files or models). Answer either way: the tools work the same. You can
-change it later with **Share usage data** at the bottom of All Magic Tools, and an IT team
+change it later with **Share usage data** at the bottom of All Magic Tools (marked in the
+picture above), and an IT team
 can turn it off for a whole office with the `DO_NOT_TRACK=1` environment variable.
 Details in [TELEMETRY.md](../TELEMETRY.md).
 
