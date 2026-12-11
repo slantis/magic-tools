@@ -27,7 +27,7 @@ pyrevit extend ui magic-tools https://github.com/slantis/magic-tools.git --branc
 ```
 
 Then reload pyRevit. More options in [Install](#install), and a step-by-step guide with
-screenshots in [INSTALL.md](.github/INSTALL.md).
+screenshots on [the website](https://magictools.slantis.com/install/).
 
 ## The ribbon
 <img src=".github/readme/mascot/ribbon.png" align="right" height="110" alt="">
@@ -97,7 +97,7 @@ unstar any of the fourteen tools, and the Favorites panel follows. Your stars ar
 ## Install
 <img src=".github/readme/mascot/install.png" align="right" height="110" alt="">
 
-New to pyRevit? Follow the [step-by-step install guide](.github/INSTALL.md), with
+New to pyRevit? Follow the [step-by-step install guide](https://magictools.slantis.com/install/), with
 screenshots and common problems.
 
 You need [pyRevit](https://github.com/pyrevitlabs/pyRevit/releases) installed, and Revit
