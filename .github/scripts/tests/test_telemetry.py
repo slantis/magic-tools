@@ -40,10 +40,6 @@ KNOWN_TOOLS = sorted([
     'Print Set Manager', 'Rename Families', 'Select Same Family',
     'Select Same Type', 'Selection Manager', 'View Template Manager',
     'Replace In-Place', 'Grid Sync', 'Match Reference Sheet Plan',
-    'Manage Dim Styles', 'Manage Filled Regions',
-    'Manage Line Patterns', 'Manage Line Styles', 'Manage Text Types',
-    'Purge Filters', 'Purge Lonely Groups', 'Purge Templates', 'Scope Boxes',
-    'Unplaced Rooms',
 ])
 
 
