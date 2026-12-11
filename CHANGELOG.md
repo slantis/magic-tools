@@ -5,7 +5,7 @@ All notable changes to Magic Tools are listed here. The format follows
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-10
+## [0.5.0] - 2026-12-11
 
 30 tools: thirteen join the Favorites panel, so All Magic Tools now lists twenty-four
 tools, ten of them a new Clean Up group.
@@ -59,6 +59,8 @@ tools, ten of them a new Clean Up group.
   and when the active view (a legend, for example) is on more than one sheet it lets you
   pick which one to open.
 - Unstarred tools no longer stay on the ribbon drawn grey on Revit 2026.
+- The Favorites panel no longer shows every tool, folded into a drop-down, when another
+  pyRevit extension with modules of the same name loads before Magic Tools.
 
 ## [0.3.0] - 2026-10-09
 
@@ -180,8 +182,8 @@ Select Same Family was already in 0.0.1; the other 15 tools are new.
   pyRevit loads extensions from: update or delete an older one before installing a new one,
   or every tool shows twice.
 
-[Unreleased]: https://github.com/slantis/magic-tools/compare/v0.4.0...HEAD
-[0.4.0]: https://github.com/slantis/magic-tools/compare/v0.3.0...v0.4.0
+[Unreleased]: https://github.com/slantis/magic-tools/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/slantis/magic-tools/compare/v0.3.0...v0.5.0
 [0.3.0]: https://github.com/slantis/magic-tools/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/slantis/magic-tools/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/slantis/magic-tools/compare/v0.1.0...v0.2.0
