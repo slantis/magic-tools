@@ -22,6 +22,13 @@ import clr
 clr.AddReference('PresentationFramework')
 clr.AddReference('PresentationCore')
 clr.AddReference('WindowsBase')
+# INotifyPropertyChanged lives in System.ObjectModel on .NET 8 (Revit 2025+)
+# and in System on .NET Framework: reference whichever this Revit has.
+for _asm in ('System.ObjectModel', 'System'):
+    try:
+        clr.AddReference(_asm)
+    except Exception:
+        pass
 
 from System.Collections.ObjectModel import ObservableCollection
 from System.ComponentModel import INotifyPropertyChanged, PropertyChangedEventArgs
