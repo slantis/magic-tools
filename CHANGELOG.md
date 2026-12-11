@@ -5,7 +5,10 @@ All notable changes to Magic Tools are listed here. The format follows
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-11
+## [0.4.1] - 2026-12-11
+
+The first release after 0.3.0. The `v0.4.0` tag points to the 0.3.0 code by mistake and
+was never released.
 
 20 tools: three join the Favorites panel, so All Magic Tools now lists fourteen tools.
 
@@ -170,8 +173,8 @@ Select Same Family was already in 0.0.1; the other 15 tools are new.
   pyRevit loads extensions from: update or delete an older one before installing a new one,
   or every tool shows twice.
 
-[Unreleased]: https://github.com/slantis/magic-tools/compare/v0.4.0...HEAD
-[0.4.0]: https://github.com/slantis/magic-tools/compare/v0.3.0...v0.4.0
+[Unreleased]: https://github.com/slantis/magic-tools/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/slantis/magic-tools/compare/v0.3.0...v0.4.1
 [0.3.0]: https://github.com/slantis/magic-tools/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/slantis/magic-tools/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/slantis/magic-tools/compare/v0.1.0...v0.2.0
