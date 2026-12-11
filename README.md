@@ -108,9 +108,17 @@ Using the pyRevit CLI:
 pyrevit extend ui magic-tools https://github.com/slantis/magic-tools.git --branch=main
 ```
 
-Then reload pyRevit (or restart Revit). The **Magic-tools** tab appears in the ribbon. To
-update later, use pyRevit's **Update** button. An install made with an earlier version
-keeps its own folder name and updates in place.
+Then reload pyRevit (or restart Revit). The **Magic-tools** tab appears in the ribbon.
+
+To get new releases on their own, turn on pyRevit's automatic updates once:
+
+```
+pyrevit configs autoupdate enable
+```
+
+pyRevit then updates its extensions, Magic Tools included, every time Revit starts. Without it,
+use pyRevit's **Update** button. An install made with an earlier version keeps its own folder
+name and updates in place.
 
 ### With a ZIP (no automatic updates)
 
