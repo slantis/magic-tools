@@ -5,6 +5,12 @@ All notable changes to Magic Tools are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The usage data server's tool whitelist now updates itself: pushing a release tag adds the
+  name of every new tool (a GitHub workflow), so a new tool is counted from its first release
+  with no manual insert.
+
 ## [0.4.1] - 2026-12-11
 
 The first release after 0.3.0. The `v0.4.0` tag points to the 0.3.0 code by mistake and
