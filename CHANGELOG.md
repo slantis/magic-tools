@@ -5,8 +5,21 @@ All notable changes to Magic Tools are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-11
+
+### Fixed
+
+- **Grid Sync** now copies grids whose ends are 3D (Model extents) in the source view: each end is read the way the
+  source view draws it, so no selected grid is left out with "no ViewSpecific curve". A curved grid is skipped with a
+  note in the report instead of stopping the run, and 2D and 3D curves stored in opposite directions are paired first.
+
 ### Changed
 
+- **Grid Sync** lists the target views as a tree by view type (Floor Plans, Ceiling Plans, Area Plans, Sections...),
+  closed at first, with counts, a search box and a checkbox per group and per view. The scope box, sheet and print set
+  filters use the /slantis look and say why one does not apply.
+- **Selection Manager** shows the selection as the same tree (category, family, type), with a half-ticked group when
+  only some of its types are on.
 - The usage data server's tool whitelist now updates itself: pushing a release tag adds the
   name of every new tool (a GitHub workflow), so a new tool is counted from its first release
   with no manual insert.
