@@ -37,7 +37,9 @@ permissions:
   contents: read
 
 concurrency:
-  # Two runs never insert at once. A run waits for the one before it.
+  # Runs queue instead of overlapping. GitHub keeps only one pending run per
+  # group, so the advisory lock in the SQL below is the real guard against two
+  # inserts of the same name.
   group: telemetry-whitelist
   cancel-in-progress: false
 
@@ -59,7 +61,13 @@ jobs:
             exit 1
           fi
 
+      # A folder whose name the server would reject must not stop the valid
+      # names of the same release from being added: this step records the
+      # failure, the names that are fine still go in, and the last step turns
+      # the run red.
       - name: List the tool names of this tree
+        id: names
+        continue-on-error: true
         run: python3 .github/scripts/whitelist_tools.py --root . --out "$RUNNER_TEMP/tool-names.json"
 
       - name: Add the missing names to the whitelist
@@ -88,6 +96,7 @@ jobs:
               echo "::error::TELEMETRY_WHITELIST_DB_URL uses an admin role. Use mt_whitelist_writer.<project-ref>."
               exit 1 ;;
           esac
+          [ -s "$RUNNER_TEMP/tool-names.json" ] || { echo "::error::No tool names were listed (see the step above)."; exit 1; }
           command -v psql >/dev/null || { echo "::error::psql is not on this runner image."; exit 1; }
 
           # The names go in as one JSON value that psql quotes as a literal
@@ -147,3 +156,9 @@ jobs:
               printf '%s\n' "$out" | grep '^added|' | cut -d'|' -f2- | sed 's/^/- /' || true
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail when a tool name is refused
+        if: ${{ always() && steps.names.outcome == 'failure' }}
+        run: |
+          echo "::error::A .pushbutton folder has a name the usage data server would reject (see 'List the tool names of this tree'). The valid names were still added. Rename the folder."
+          exit 1
