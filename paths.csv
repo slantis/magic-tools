@@ -435,3 +435,13 @@ snapshot_date,path,title,count,uniques
 2026-12-16,/slantis/magic-tools/releases/tag/v0.4.1,/releases/tag/v0.4.1,1,1
 2026-12-16,/slantis/magic-tools/releases/tag/v0.4.2,/releases/tag/v0.4.2,1,1
 2026-12-16,/slantis/magic-tools/tree/main,/tree/main,1,1
+2026-12-17,/slantis/magic-tools,Overview,35,26
+2026-12-17,/slantis/magic-tools/releases/tag/v0.3.0,/releases/tag/v0.3.0,8,6
+2026-12-17,/slantis/magic-tools/releases,/releases,3,3
+2026-12-17,/slantis/magic-tools/blob/main/.github/INSTALL.md,/blob/main/.github/INSTALL.md,3,1
+2026-12-17,/slantis/magic-tools/tree/main/Magic-tools.tab,/tree/main/Magic-tools.tab,3,1
+2026-12-17,/slantis/magic-tools/blob/main/.github/readme/header-dark.gif,/blob/main/.github/readme/header-dark.gif,1,1
+2026-12-17,/slantis/magic-tools/blob/main/.github/readme/header-light.gif,/blob/main/.github/readme/header-light.gif,1,1
+2026-12-17,/slantis/magic-tools/blob/main/.github/readme/mascot/ribbon.png,/blob/main/.github/readme/mascot/ribbon.png,1,1
+2026-12-17,/slantis/magic-tools/blob/main/.github/readme/ribbon.png,/blob/main/.github/readme/ribbon.png,1,1
+2026-12-17,/slantis/magic-tools/blob/main/.github/workflows/telemetry-whitelist.yml,/blob/main/.github/workflows/telemetry-whitelist.yml,1,1
